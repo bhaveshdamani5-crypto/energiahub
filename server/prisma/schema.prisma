@@ -1,0 +1,93 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  name          String
+  passwordHash  String
+  role          String   @default("USER")
+  city          String   @default("Bengaluru")
+  ward          String?
+  householdSize Int      @default(3)
+  points        Int      @default(0)
+  createdAt     DateTime @default(now())
+  readings      MeterReading[]
+  pointEvents   PointEvent[]
+  badges        Badge[]
+  solarAssessments SolarAssessment[]
+}
+
+model MeterReading {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readingKwh        Float
+  readAt            DateTime
+  isBaseline        Boolean  @default(false)
+  ocrRawText        String?
+  ocrConfidence     Float?
+  manuallyCorrected Boolean  @default(false)
+  createdAt         DateTime @default(now())
+
+  @@index([userId, readAt])
+}
+
+model PointEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  points    Int
+  meta      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model Badge {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  code      String
+  period    String   @default("")
+  awardedAt DateTime @default(now())
+
+  @@unique([userId, code, period])
+}
+
+model SolarAssessment {
+  id                    String   @id @default(cuid())
+  userId                String?
+  user                  User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  label                 String?
+  lat                   Float
+  lng                   Float
+  address               String?
+  roofAreaM2            Float
+  polygon               String?
+  peakSunHours          Float
+  sunHoursSource        String
+  usableAreaM2          Float
+  maxCapacityKw         Float
+  recommendedCapacityKw Float
+  grossCostInr          Float
+  subsidyInr            Float
+  netCostInr            Float
+  dailyGenerationKwh    Float
+  monthlyGenerationKwh  Float
+  monthlySavingsInr     Float
+  annualSavingsInr      Float
+  paybackYears          Float?
+  co2AvoidedKgPerYear   Float
+  inputs                String
+  createdAt             DateTime @default(now())
+
+  @@index([userId, createdAt])
+}

@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  scroll-behavior: smooth;
+}
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
+
+.solar-map-marker {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 2px solid white;
+  border-radius: 9999px;
+  background: #059669;
+  color: white;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 1px 5px #0f172a66;
+}
+
+@media print {
+  body {
+    background: white;
+  }
+
+  header,
+  footer,
+  .leaflet-container,
+  button {
+    display: none !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  .print\:hidden {
+    display: none !important;
+  }
+}
