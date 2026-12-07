@@ -36,6 +36,18 @@ describe('solar calculator', () => {
     expect(result.recommendedCapacityKw).toBe(1.78);
   });
 
+  it('uses the lower scheme planning cost and consumption-sized capacity by default', () => {
+    const result = estimateSolar({
+      roofAreaM2: 100,
+      peakSunHours: 5,
+      monthlyConsumptionKwh: 300,
+    });
+    expect(result.recommendedCapacityKw).toBe(2.67);
+    expect(result.grossCostInr).toBe(133500);
+    expect(result.subsidyInr).toBe(72060);
+    expect(result.netCostInr).toBe(61440);
+  });
+
   it.each([
     [1, 30000],
     [2, 60000],
@@ -43,6 +55,15 @@ describe('solar calculator', () => {
     [10, 78000],
   ])('calculates the subsidy for %s kW', (capacity, subsidy) => {
     expect(calcSubsidy(capacity)).toBe(subsidy);
+  });
+
+  it.each([
+    [1, 33000],
+    [2, 66000],
+    [3, 85800],
+    [10, 85800],
+  ])('calculates special-category CFA for %s kW', (capacity, subsidy) => {
+    expect(calcSubsidy(capacity, true, 'SPECIAL')).toBe(subsidy);
   });
 
   it('projects 25 years with increasing cumulative savings', () => {

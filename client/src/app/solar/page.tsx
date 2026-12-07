@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddressSearch } from '@/components/solar/AddressSearch';
 import { MapMode, MapPosition } from '@/components/solar/RoofMap';
 import { RoofInputPanel } from '@/components/solar/RoofInputPanel';
@@ -22,14 +22,21 @@ interface EstimateInputs {
   roofAreaM2: number;
   monthlyConsumptionKwh?: number;
   tariffInrPerKwh?: number;
+  costPerKwInr?: number;
+  stateCategory?: 'GENERAL' | 'SPECIAL';
 }
 
-interface SatelliteRoofArea {
+interface BuildingFootprintLookup {
+  available: boolean;
+  polygon?: MapPosition[];
+  reason?: 'NO_COVERAGE' | 'UNAVAILABLE' | 'INVALID_DATA';
+}
+
+interface SatelliteRoofAreaLookup {
   available: boolean;
   roofAreaM2?: number;
-  imageryQuality?: string;
   imageryDate?: string;
-  reason?: 'NOT_CONFIGURED' | 'NO_COVERAGE' | 'UNAVAILABLE' | 'INVALID_DATA';
+  reason?: 'NOT_CONFIGURED' | 'API_REJECTED' | 'NO_COVERAGE' | 'UNAVAILABLE' | 'INVALID_DATA';
 }
 
 interface SavedAssessment {
@@ -58,12 +65,16 @@ export default function SolarPage() {
   const [mapMode, setMapMode] = useState<MapMode>('pin');
   const [roofFinished, setRoofFinished] = useState(false);
   const [drawnArea, setDrawnArea] = useState(0);
-  const [satelliteArea, setSatelliteArea] = useState<number | null>(null);
-  const [satelliteAreaStatus, setSatelliteAreaStatus] = useState<'idle' | 'loading' | 'available' | 'not-configured' | 'no-coverage' | 'unavailable'>('idle');
-  const [imageryQuality, setImageryQuality] = useState<string>();
-  const [imageryDate, setImageryDate] = useState<string>();
+  const [footprintStatus, setFootprintStatus] = useState<'idle' | 'loading' | 'available' | 'no-coverage' | 'unavailable'>('idle');
+  const [satelliteAreaStatus, setSatelliteAreaStatus] = useState<'idle' | 'loading' | 'available' | 'no-coverage' | 'unavailable'>('idle');
+  const [satelliteAreaM2, setSatelliteAreaM2] = useState<number | null>(null);
+  const [satelliteImageryDate, setSatelliteImageryDate] = useState<string | null>(null);
+  const footprintSource = useRef<'manual' | 'osm' | null>(null);
+  const lastAutoArea = useRef('');
   const [manualArea, setManualArea] = useState('');
   const [monthlyConsumption, setMonthlyConsumption] = useState('');
+  const [costPerKwInr, setCostPerKwInr] = useState('50000');
+  const [stateCategory, setStateCategory] = useState<'GENERAL' | 'SPECIAL'>('GENERAL');
   const [tariff, setTariff] = useState('7');
   const [address, setAddress] = useState('');
   const [focusToken, setFocusToken] = useState(0);
@@ -74,19 +85,39 @@ export default function SolarPage() {
   const [deletingId, setDeletingId] = useState('');
   const [loadedMessage, setLoadedMessage] = useState('');
 
-  const areaValue = manualArea.trim() ? Number(manualArea) : drawnArea > 0 ? drawnArea : satelliteArea ?? 0;
+  const userDrawnArea = footprintSource.current === 'manual' && roofFinished && drawnArea >= 1;
+  const roofAreaSource: 'satellite' | 'map-outline' | 'drawn-outline' | 'manual' | 'none' = manualArea.trim()
+    ? 'manual'
+    : userDrawnArea
+      ? 'drawn-outline'
+      : satelliteAreaM2 !== null
+        ? 'satellite'
+        : drawnArea > 0
+          ? 'map-outline'
+          : 'none';
+  const areaValue = manualArea.trim()
+    ? Number(manualArea)
+    : userDrawnArea
+      ? drawnArea
+      : satelliteAreaM2 ?? drawnArea;
   const areaValid = Number.isFinite(areaValue) && areaValue >= 1 && areaValue <= 5000;
   const consumptionValue = monthlyConsumption.trim() ? Number(monthlyConsumption) : undefined;
-  const consumptionValid = consumptionValue === undefined || (Number.isFinite(consumptionValue) && consumptionValue >= 0 && consumptionValue <= 10000);
+  const consumptionValid = consumptionValue !== undefined && Number.isFinite(consumptionValue) && consumptionValue >= 0 && consumptionValue <= 10000;
+  const costPerKwValue = Number(costPerKwInr);
+  const costPerKwValid = costPerKwInr.trim() !== '' && Number.isFinite(costPerKwValue) && costPerKwValue >= 20000 && costPerKwValue <= 120000;
   const tariffValue = Number(tariff);
   const tariffValid = Number.isFinite(tariffValue) && tariffValue >= 1 && tariffValue <= 30;
-  const canCalculate = Boolean(pin) && areaValid && consumptionValid && tariffValid;
+  const canCalculate = Boolean(pin) && areaValid && consumptionValid && costPerKwValid && tariffValid;
   const validationMessage = !pin
     ? 'Place a pin or choose a search result to set your home location.'
     : !areaValid
       ? 'Outline the roof on the map or enter a manual area from 1 to 5,000 m².'
+      : consumptionValue === undefined
+        ? 'Enter the monthly kWh from your electricity bill to avoid sizing the system too large.'
       : !consumptionValid
         ? 'Monthly consumption must be between 0 and 10,000 kWh.'
+        : !costPerKwValid
+          ? 'Enter an installed system estimate between ₹20,000 and ₹1,20,000 per kW.'
         : !tariffValid
           ? 'Tariff must be between ₹1 and ₹30 per kWh.'
           : '';
@@ -98,8 +129,10 @@ export default function SolarPage() {
       roofAreaM2: areaValue,
       ...(consumptionValue === undefined ? {} : { monthlyConsumptionKwh: consumptionValue }),
       tariffInrPerKwh: tariffValue,
+      costPerKwInr: costPerKwValue,
+      stateCategory,
     };
-  }, [areaValue, canCalculate, consumptionValue, pin, tariffValue]);
+  }, [areaValue, canCalculate, consumptionValue, costPerKwValue, pin, stateCategory, tariffValue]);
 
   const loadSaved = useCallback(async () => {
     if (!user) {
@@ -124,30 +157,59 @@ export default function SolarPage() {
 
   useEffect(() => {
     if (!pin) {
-      setSatelliteArea(null);
-      setSatelliteAreaStatus('idle');
-      setImageryQuality(undefined);
-      setImageryDate(undefined);
+      setFootprintStatus('idle');
+      return;
+    }
+    if (footprintSource.current === 'manual') {
+      setFootprintStatus('idle');
       return;
     }
 
     let active = true;
     const [lat, lng] = pin;
-    setSatelliteArea(null);
-    setSatelliteAreaStatus('loading');
-    setImageryQuality(undefined);
-    setImageryDate(undefined);
-    api<SatelliteRoofArea>(`/solar/roof-area?lat=${lat}&lng=${lng}`)
+    setFootprintStatus('loading');
+    api<BuildingFootprintLookup>(`/solar/building-footprint?lat=${lat}&lng=${lng}`)
       .then((result) => {
         if (!active) return;
-        if (result.available && result.roofAreaM2) {
-          setSatelliteArea(result.roofAreaM2);
-          setSatelliteAreaStatus('available');
-          setImageryQuality(result.imageryQuality);
-          setImageryDate(result.imageryDate);
+        if (footprintSource.current === 'manual') return;
+        if (result.available && result.polygon && result.polygon.length >= 3) {
+          footprintSource.current = 'osm';
+          setVertices(result.polygon);
+          setRoofFinished(true);
+          setFootprintStatus('available');
           return;
         }
-        setSatelliteAreaStatus(result.reason === 'NOT_CONFIGURED' ? 'not-configured' : result.reason === 'NO_COVERAGE' ? 'no-coverage' : 'unavailable');
+        setFootprintStatus(result.reason === 'NO_COVERAGE' ? 'no-coverage' : 'unavailable');
+      })
+      .catch(() => {
+        if (active && footprintSource.current !== 'manual') setFootprintStatus('unavailable');
+      });
+    return () => { active = false; };
+  }, [pin]);
+
+  useEffect(() => {
+    if (!pin) {
+      setSatelliteAreaM2(null);
+      setSatelliteImageryDate(null);
+      setSatelliteAreaStatus('idle');
+      return;
+    }
+
+    let active = true;
+    const [lat, lng] = pin;
+    setSatelliteAreaM2(null);
+    setSatelliteImageryDate(null);
+    setSatelliteAreaStatus('loading');
+    api<SatelliteRoofAreaLookup>(`/solar/roof-area?lat=${lat}&lng=${lng}`)
+      .then((result) => {
+        if (!active) return;
+        if (result.available && typeof result.roofAreaM2 === 'number' && result.roofAreaM2 > 0) {
+          setSatelliteAreaM2(result.roofAreaM2);
+          setSatelliteImageryDate(result.imageryDate ?? null);
+          setSatelliteAreaStatus('available');
+          return;
+        }
+        setSatelliteAreaStatus(result.reason === 'NO_COVERAGE' ? 'no-coverage' : 'unavailable');
       })
       .catch(() => {
         if (active) setSatelliteAreaStatus('unavailable');
@@ -155,15 +217,43 @@ export default function SolarPage() {
     return () => { active = false; };
   }, [pin]);
 
+  useEffect(() => {
+    if (!pin) return;
+    const automaticArea = userDrawnArea ? drawnArea : satelliteAreaM2 ?? (roofFinished && drawnArea >= 1 ? drawnArea : 0);
+    if (automaticArea < 1) return;
+    const signature = `${pin[0]},${pin[1]}:${automaticArea}`;
+    if (lastAutoArea.current === signature) return;
+    lastAutoArea.current = signature;
+    setAutoCalculateToken((value) => value + 1);
+  }, [drawnArea, pin, roofFinished, satelliteAreaM2, userDrawnArea]);
+
   const handleAreaChange = useCallback((value: number) => setDrawnArea(value), []);
 
   const handlePinChange = useCallback((position: MapPosition) => {
+    footprintSource.current = null;
     setPin(position);
+    setVertices([]);
+    setRoofFinished(false);
+    setDrawnArea(0);
+    setManualArea('');
+    setFootprintStatus('idle');
+    setSatelliteAreaStatus('idle');
+    setSatelliteAreaM2(null);
+    setSatelliteImageryDate(null);
     setAddress(`Map pin (${position[0].toFixed(5)}, ${position[1].toFixed(5)})`);
   }, []);
 
   function chooseLocation(lat: number, lng: number, label: string) {
+    footprintSource.current = null;
     setPin([lat, lng]);
+    setVertices([]);
+    setRoofFinished(false);
+    setDrawnArea(0);
+    setManualArea('');
+    setFootprintStatus('idle');
+    setSatelliteAreaStatus('idle');
+    setSatelliteAreaM2(null);
+    setSatelliteImageryDate(null);
     setAddress(label);
     setMapMode('pin');
     setFocusToken((value) => value + 1);
@@ -184,13 +274,17 @@ export default function SolarPage() {
   }
 
   function viewAssessment(item: SavedAssessment) {
+    footprintSource.current = 'manual';
     setPin([item.lat, item.lng]);
     const savedPolygon = item.polygon ?? item.inputs.polygon ?? [];
     setVertices(savedPolygon);
     setRoofFinished(savedPolygon.length >= 3);
     setMapMode(savedPolygon.length >= 3 ? 'roof' : 'pin');
     setManualArea(String(item.roofAreaM2));
+    setFootprintStatus('idle');
     setMonthlyConsumption(item.inputs.monthlyConsumptionKwh === undefined ? '' : String(item.inputs.monthlyConsumptionKwh));
+    setCostPerKwInr(String(item.inputs.costPerKwInr ?? 50000));
+    setStateCategory(item.inputs.stateCategory ?? 'GENERAL');
     setTariff(String(item.inputs.tariffInrPerKwh ?? 7));
     setAddress(item.address ?? item.label ?? '');
     setFocusToken((value) => value + 1);
@@ -203,9 +297,9 @@ export default function SolarPage() {
     <div className="space-y-7">
       <header className="max-w-3xl">
         <p className="text-sm font-bold uppercase tracking-[0.18em] text-emerald-700">Explore clean energy</p>
-        <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">Is rooftop solar right for your home?</h1>
+        <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">PM Surya Ghar rooftop solar calculator</h1>
         <p className="mt-3 text-base leading-relaxed text-slate-600">
-          Find your home, outline the roof or enter an area, and explore an illustrative solar estimate. No account is needed to calculate.
+          Estimate a system sized to your electricity use, the central scheme assistance, and an adjustable local installation cost. This is a planning estimate, not an approved subsidy or vendor quote.
         </p>
       </header>
 
@@ -222,6 +316,8 @@ export default function SolarPage() {
           onPinChange={handlePinChange}
           vertices={vertices}
           onVerticesChange={(next) => {
+            footprintSource.current = 'manual';
+            setFootprintStatus('idle');
             setVertices(next);
             setRoofFinished(false);
           }}
@@ -236,14 +332,19 @@ export default function SolarPage() {
           <RoofInputPanel
             pin={pin}
             drawnArea={drawnArea}
-            satelliteArea={satelliteArea}
+            footprintStatus={footprintStatus}
             satelliteAreaStatus={satelliteAreaStatus}
-            imageryQuality={imageryQuality}
-            imageryDate={imageryDate}
+            satelliteAreaM2={satelliteAreaM2}
+            satelliteImageryDate={satelliteImageryDate}
+            roofAreaSource={roofAreaSource}
             areaOverride={manualArea}
             onAreaOverrideChange={setManualArea}
             monthlyConsumption={monthlyConsumption}
             onMonthlyConsumptionChange={setMonthlyConsumption}
+            costPerKwInr={costPerKwInr}
+            onCostPerKwInrChange={setCostPerKwInr}
+            stateCategory={stateCategory}
+            onStateCategoryChange={setStateCategory}
             tariff={tariff}
             onTariffChange={setTariff}
           />
@@ -260,6 +361,30 @@ export default function SolarPage() {
         onSaved={() => void loadSaved()}
         autoCalculateToken={autoCalculateToken}
       />
+
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-3xl">
+            <p className="text-sm font-bold uppercase tracking-wide text-emerald-700">Official scheme process</p>
+            <h2 className="mt-1 text-xl font-black text-slate-950">How to apply for PM Surya Ghar</h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">This calculator does not apply for the scheme or guarantee a subsidy. Follow the latest instructions on the Government portal and confirm the eligible amount with your DISCOM.</p>
+          </div>
+          <a href="https://pmsuryaghar.gov.in/" target="_blank" rel="noopener noreferrer" className="rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800">Open official portal</a>
+        </div>
+        <ol className="mt-5 grid gap-3 sm:grid-cols-2">
+          {[
+            'Check your connection and eligibility, then register with your DISCOM consumer details on the official portal.',
+            'Choose a registered vendor and confirm the system design, itemized price, and applicable CFA before ordering.',
+            'After installation, complete the DISCOM inspection and net-metering/commissioning steps required for your connection.',
+            'Submit the required bank and commissioning details through the portal and track the CFA application there.',
+          ].map((step, index) => (
+            <li key={step} className="flex gap-3 rounded-xl bg-slate-50 p-4 text-sm leading-6 text-slate-700">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-emerald-100 text-xs font-black text-emerald-800">{index + 1}</span>
+              {step}
+            </li>
+          ))}
+        </ol>
+      </Card>
 
       {user && (
         <section aria-labelledby="saved-assessments-heading">

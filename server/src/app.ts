@@ -11,6 +11,13 @@ import dashboardRoutes from './routes/dashboard';
 import leaderboardRoutes from './routes/leaderboard';
 import solarRoutes from './routes/solar';
 import geoRoutes from './routes/geo';
+import awarenessRoutes from './routes/awareness';
+import arcadeRoutes from './routes/arcade';
+import marketplaceRoutes from './routes/marketplace';
+import adminRoutes from './routes/admin';
+import outagesRoutes from './routes/outages';
+import notificationsRoutes from './routes/notifications';
+import assistantRoutes from './routes/assistant';
 
 export function buildApp() {
   const app = express();
@@ -22,7 +29,7 @@ export function buildApp() {
       callback(null, !origin || origin === env.CLIENT_ORIGIN || localDevelopmentOrigin);
     },
   }));
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '12mb' }));
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,
@@ -42,6 +49,13 @@ export function buildApp() {
   app.use('/api/leaderboard', leaderboardRoutes);
   app.use('/api/solar', solarRoutes);
   app.use('/api/geo', geoRoutes);
+  app.use('/api/awareness', awarenessRoutes);
+  app.use('/api/arcade', arcadeRoutes);
+  app.use('/api/marketplace', marketplaceRoutes);
+  app.use('/api/admin', adminRoutes);
+  app.use('/api/outages', outagesRoutes);
+  app.use('/api/notifications', notificationsRoutes);
+  app.use('/api/assistant', assistantRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

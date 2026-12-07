@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { AuthGuard } from '@/components/layout/AuthGuard';
 import { MeterScanner } from '@/components/dashboard/MeterScanner';
+import { BillTracker } from '@/components/dashboard/BillTracker';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Spinner } from '@/components/ui/Spinner';
@@ -30,7 +31,15 @@ interface DashboardSummary {
   peers: { scope: 'ward' | 'city' | 'none'; sampleSize: number; avgPerDay: number; differencePct: number };
   dailySeries: { date: string; kwh: number }[];
   weeklySeries: { weekStart: string; kwh: number }[];
-  gamification: { points: number; streakWeeks: number; rank: { ward: number; city: number }; badges: { code: string; period: string; awardedAt: string }[] };
+  gamification: {
+    points: number;
+    weeklyPoints: number;
+    streakWeeks: number;
+    hasReadingThisWeek: boolean;
+    rank: { ward: number; city: number };
+    badges: { code: string; period: string; awardedAt: string }[];
+    recentAwards: { id: string; type: string; points: number; createdAt: string }[];
+  };
   tip: string;
 }
 
@@ -138,7 +147,7 @@ function FullDashboard() {
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/10 px-4 py-3 backdrop-blur">
               <span className="grid h-10 w-10 place-items-center rounded-xl bg-amber-300/15 text-xl text-amber-300" aria-hidden>✦</span>
-              <div><p className="text-xs text-slate-300">Your points</p><p className="text-xl font-black tabular-nums">{number.format(summary.gamification.points)}</p></div>
+              <div><p className="text-xs text-slate-300">All-time XP</p><p className="text-xl font-black tabular-nums">{number.format(summary.gamification.points)}</p></div>
             </div>
             <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/10 px-4 py-3 backdrop-blur">
               <span className="grid h-10 w-10 place-items-center rounded-xl bg-orange-300/15 text-xl text-orange-300" aria-hidden>♨</span>
@@ -159,30 +168,103 @@ function FullDashboard() {
 
       {error && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
 
-      {!summary.hasData ? (
-        <section className="grid gap-5 lg:grid-cols-[1.05fr_.95fr]">
-          <Card className="relative overflow-hidden border-emerald-100 bg-gradient-to-br from-white to-emerald-50/70 p-6 sm:p-8">
-            <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-emerald-100/70" />
-            <div className="relative">
-              <span className="grid h-14 w-14 place-items-center rounded-2xl bg-emerald-600 text-2xl text-white shadow-lg shadow-emerald-600/20" aria-hidden>⚡</span>
-              <p className="mt-5 text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">Start with one number</p>
-              <h2 className="mt-2 max-w-md text-3xl font-black tracking-tight text-slate-950">Your energy story starts here.</h2>
-              <p className="mt-3 max-w-lg text-sm leading-6 text-slate-600">Add the number from your electricity meter. We’ll turn it into a clear picture of your usage, cost and climate impact.</p>
-              <Button className="mt-6" onClick={() => setScannerOpen(true)}>Add your first reading <span aria-hidden>→</span></Button>
+      {!summary.hasData && (
+        <>
+          <section className="grid gap-5 lg:grid-cols-[1.05fr_.95fr]">
+            <Card className="relative overflow-hidden border-emerald-100 bg-gradient-to-br from-white to-emerald-50/70 p-6 sm:p-8">
+              <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-emerald-100/70" />
+              <div className="relative">
+                <span className="grid h-14 w-14 place-items-center rounded-2xl bg-emerald-600 text-2xl text-white shadow-lg shadow-emerald-600/20" aria-hidden>⚡</span>
+                <p className="mt-5 text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">Start with one number</p>
+                <h2 className="mt-2 max-w-md text-3xl font-black tracking-tight text-slate-950">Your energy story starts here.</h2>
+                <p className="mt-3 max-w-lg text-sm leading-6 text-slate-600">Add the number from your electricity meter. We’ll turn it into a clear picture of your usage, cost and climate impact.</p>
+                <Link href="#energy-records" className="mt-6 inline-flex min-h-11 items-center rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700">Add your first reading <span aria-hidden className="ml-2">→</span></Link>
+              </div>
+            </Card>
+            <Card className="p-6 sm:p-8">
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-400">Three easy steps</p>
+              <ol className="mt-5 space-y-5">
+                {[
+                  ['01', 'Read your meter', 'Take a photo or type the number shown on your electricity meter.'],
+                  ['02', 'Check the number', 'We’ll estimate the reading from your photo. You stay in control before saving.'],
+                  ['03', 'See your progress', 'Add another reading later to unlock usage trends and community comparisons.'],
+                ].map(([step, title, copy]) => <li key={step} className="flex gap-4"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-xs font-black text-emerald-700">{step}</span><div><h3 className="font-bold text-slate-900">{title}</h3><p className="mt-1 text-sm leading-5 text-slate-500">{copy}</p></div></li>)}
+              </ol>
+            </Card>
+          </section>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/60 px-5 py-4">
+            <p className="text-sm text-slate-700"><strong className="text-emerald-900">A greener neighbourhood starts at home.</strong> Keep your weekly check-in going.</p>
+            <Link href="/leaderboard" className="text-sm font-bold text-emerald-800 hover:underline">View leaderboard →</Link>
+          </div>
+        </>
+      )}
+
+      <section className="grid gap-4 lg:grid-cols-[.8fr_1.2fr]" aria-label="Points and how to earn them">
+        <Card className="p-5 sm:p-6">
+          <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Points guide</p>
+          <h2 className="mt-1 text-lg font-black text-slate-950">How your points are earned</h2>
+          <ul className="mt-4 space-y-3 text-sm leading-5 text-slate-600">
+            <li><strong className="text-slate-900">+10</strong> for your first meter reading each local calendar day.</li>
+            <li><strong className="text-slate-900">+10</strong> for each newly saved bill month.</li>
+            <li><strong className="text-slate-900">+20</strong> saver bonus when a new reading shows a lower daily-use interval than the previous one.</li>
+            <li><strong className="text-slate-900">+15</strong> for each saved solar assessment.</li>
+            <li><strong className="text-slate-900">+50</strong> on your first four-week reading streak.</li>
+            <li><strong className="text-slate-900">GridQuest:</strong> 10 + 5 per correct decision, up to 30 XP per daily mission.</li>
+            <li><strong className="text-slate-900">Watt-le:</strong> 30/30/25/20/15/10 XP if solved in 1–6 guesses, 5 if not solved, plus a possible 5-point streak bonus.</li>
+            <li><strong className="text-slate-900">Appliance Showdown:</strong> 3 XP per correct answer, plus 10 for a perfect 10-round daily game.</li>
+            <li><strong className="text-slate-900">Quizzes:</strong> 10 points per correct answer on your first attempt at each quiz.</li>
+            <li>Energy Saver, Solar Champion, and First Reading are achievement badges; they do not add extra points by themselves.</li>
+          </ul>
+        </Card>
+        <Card className="p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Your point history</p><h2 className="mt-1 text-lg font-black text-slate-950">Recent awards</h2></div>
+            <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-black text-amber-800">{number.format(summary.gamification.points)} all-time XP</span>
+          </div>
+          {summary.gamification.recentAwards.length ? (
+            <ul className="mt-4 divide-y divide-slate-100">
+              {summary.gamification.recentAwards.map((award) => (
+                <li key={award.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                  <div><p className="font-semibold text-slate-800">{award.type.replaceAll('_', ' ').toLowerCase()}</p><p className="text-xs text-slate-400">{new Date(award.createdAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })}</p></div>
+                  <span className="font-black tabular-nums text-emerald-700">+{number.format(award.points)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">Earn points by adding a meter reading or saving a new bill month. Ask Urja to explain any award.</p>}
+        </Card>
+      </section>
+
+      <section id="energy-records" aria-labelledby="energy-records-heading" className="space-y-4 scroll-mt-24">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.15em] text-emerald-700">One place for your energy data</p>
+          <h2 id="energy-records-heading" className="mt-1 text-xl font-black text-slate-950">Bills and meter readings</h2>
+          <p className="mt-1 max-w-3xl text-sm leading-5 text-slate-600">Upload a bill photo for that month’s billed units and cost, or add the cumulative number displayed on your meter. They are different measurements and are kept in separate records.</p>
+        </div>
+        <BillTracker onSaved={() => { void loadDashboard(); }} />
+        <Card className="overflow-hidden p-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6">
+            <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Cumulative meter register</p><h3 className="mt-1 text-lg font-black text-slate-950">Meter readings</h3></div>
+            <Button onClick={() => setScannerOpen(true)}><span aria-hidden>＋</span> Add a meter reading</Button>
+          </div>
+          {readings.length ? (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-sm">
+                <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-400"><tr><th className="px-5 py-3 font-bold sm:px-6">Reading</th><th className="px-5 py-3 font-bold">Reading date</th><th className="px-5 py-3 font-bold">Entry</th><th className="px-5 py-3 text-right font-bold sm:px-6">Action</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {readings.map((reading) => <tr key={reading.id} className="hover:bg-slate-50/70">
+                    <td className="px-5 py-4 font-bold tabular-nums text-slate-900 sm:px-6">{number.format(reading.readingKwh)} <span className="text-xs font-medium text-slate-400">kWh</span></td>
+                    <td className="px-5 py-4 text-slate-600">{new Date(reading.readAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                    <td className="px-5 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{reading.isBaseline ? 'Baseline' : reading.manuallyCorrected ? 'Corrected' : 'Meter'}</span></td>
+                    <td className="px-5 py-4 text-right sm:px-6"><button type="button" disabled={deletingId === reading.id} onClick={() => void deleteReading(reading.id)} className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50">{deletingId === reading.id ? 'Deleting…' : 'Delete'}</button></td>
+                  </tr>)}
+                </tbody>
+              </table>
             </div>
-          </Card>
-          <Card className="p-6 sm:p-8">
-            <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-400">Three easy steps</p>
-            <ol className="mt-5 space-y-5">
-              {[
-                ['01', 'Read your meter', 'Take a photo or type the number shown on your electricity meter.'],
-                ['02', 'Check the number', 'We’ll estimate the reading from your photo. You stay in control before saving.'],
-                ['03', 'See your progress', 'Add another reading later to unlock usage trends and community comparisons.'],
-              ].map(([step, title, copy]) => <li key={step} className="flex gap-4"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-xs font-black text-emerald-700">{step}</span><div><h3 className="font-bold text-slate-900">{title}</h3><p className="mt-1 text-sm leading-5 text-slate-500">{copy}</p></div></li>)}
-            </ol>
-          </Card>
-        </section>
-      ) : (
+          ) : <p className="px-5 py-8 text-center text-sm text-slate-500">No meter readings yet. Choose “Add a meter reading” to scan a meter photo with Gemini or enter its value manually.</p>}
+        </Card>
+      </section>
+
+      {summary.hasData && (
         <>
           <section aria-label="This month's energy stats" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <Stat title="Units this month" value={`${number.format(summary.thisMonth.kwh)} kWh`} caption={`${number.format(summary.thisMonth.avgPerDay)} kWh average per day`} icon="↗" tone="emerald" />
@@ -254,32 +336,10 @@ function FullDashboard() {
         </>
       )}
 
-      <Card className="overflow-hidden p-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6">
-          <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-400">Your meter log</p><h2 className="mt-1 text-lg font-black text-slate-950">Recent readings</h2></div>
-          <Button onClick={() => setScannerOpen(true)}><span aria-hidden>＋</span> Add meter photo</Button>
-        </div>
-        {readings.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-400"><tr><th className="px-5 py-3 font-bold sm:px-6">Reading</th><th className="px-5 py-3 font-bold">Reading date</th><th className="px-5 py-3 font-bold">Entry</th><th className="px-5 py-3 text-right font-bold sm:px-6">Action</th></tr></thead>
-              <tbody className="divide-y divide-slate-100">
-                {readings.map((reading) => <tr key={reading.id} className="hover:bg-slate-50/70">
-                  <td className="px-5 py-4 font-bold tabular-nums text-slate-900 sm:px-6">{number.format(reading.readingKwh)} <span className="text-xs font-medium text-slate-400">kWh</span></td>
-                  <td className="px-5 py-4 text-slate-600">{new Date(reading.readAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</td>
-                  <td className="px-5 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{reading.isBaseline ? 'Baseline' : reading.manuallyCorrected ? 'Corrected' : 'Meter'}</span></td>
-                  <td className="px-5 py-4 text-right sm:px-6"><button type="button" disabled={deletingId === reading.id} onClick={() => void deleteReading(reading.id)} className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50">{deletingId === reading.id ? 'Deleting…' : 'Delete'}</button></td>
-                </tr>)}
-              </tbody>
-            </table>
-          </div>
-        ) : <p className="px-5 py-8 text-center text-sm text-slate-500">Your saved meter readings will appear here.</p>}
-      </Card>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/60 px-5 py-4">
+      {summary.hasData && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/60 px-5 py-4">
         <p className="text-sm text-slate-700"><strong className="text-emerald-900">A greener neighbourhood starts at home.</strong> Keep your weekly check-in going.</p>
         <Link href="/leaderboard" className="text-sm font-bold text-emerald-800 hover:underline">View leaderboard →</Link>
-      </div>
+      </div>}
 
       {scannerOpen && <MeterScanner onClose={() => setScannerOpen(false)} onSaved={() => void loadDashboard()} />}
     </div>

@@ -2,7 +2,6 @@
 
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from 'react';
 import ReactCrop, { type PercentCrop, type PixelCrop } from 'react-image-crop';
-import { createWorker, PSM, type Worker } from 'tesseract.js';
 import { api, errorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { useToast } from '@/components/ui/Toast';
@@ -14,6 +13,14 @@ interface SaveResult {
   reading: { id: string; readingKwh: number };
   pointsEarned: number;
   newBadges: string[];
+}
+
+interface MeterAnalysis {
+  readingKwh: number;
+  rawText: string;
+  confidence: number;
+  needsReview: boolean;
+  fileStored: boolean;
 }
 
 interface Props {
@@ -29,112 +36,42 @@ function localDateTimeValue() {
   return date.toISOString().slice(0, 16);
 }
 
-function makeVariants(image: HTMLImageElement, crop: PixelCrop): HTMLCanvasElement[] {
+function makeCrop(image: HTMLImageElement, crop: PixelCrop): HTMLCanvasElement {
   const scaleX = image.naturalWidth / image.width;
   const scaleY = image.naturalHeight / image.height;
-  const width = Math.max(1, Math.round(crop.width * scaleX));
-  const height = Math.max(160, Math.round(crop.height * scaleY));
-  const source = document.createElement('canvas');
-  source.width = Math.max(1, Math.round(crop.width * scaleX));
-  source.height = Math.max(1, Math.round(crop.height * scaleY));
-  const sourceContext = source.getContext('2d');
-  if (!sourceContext) throw new Error('Your browser could not prepare the image.');
-  sourceContext.drawImage(
-    image,
-    Math.round(crop.x * scaleX),
-    Math.round(crop.y * scaleY),
-    source.width,
-    source.height,
-    0,
-    0,
-    source.width,
-    source.height,
-  );
-
-  const normal = document.createElement('canvas');
-  normal.width = width;
-  normal.height = height;
-  const context = normal.getContext('2d');
+  const sourceWidth = Math.max(1, Math.round(crop.width * scaleX));
+  const sourceHeight = Math.max(1, Math.round(crop.height * scaleY));
+  const scale = Math.min(1, 2200 / Math.max(sourceWidth, sourceHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+  const context = canvas.getContext('2d');
   if (!context) throw new Error('Your browser could not prepare the image.');
-  context.imageSmoothingEnabled = true;
-  context.drawImage(source, 0, 0, width, height);
-  const imageData = context.getImageData(0, 0, width, height);
-  const histogram = new Array<number>(256).fill(0);
-  let minimum = 255;
-  let maximum = 0;
-  for (let index = 0; index < imageData.data.length; index += 4) {
-    const gray = Math.round(imageData.data[index] * 0.299 + imageData.data[index + 1] * 0.587 + imageData.data[index + 2] * 0.114);
-    imageData.data[index] = gray;
-    imageData.data[index + 1] = gray;
-    imageData.data[index + 2] = gray;
-    histogram[gray] += 1;
-    minimum = Math.min(minimum, gray);
-    maximum = Math.max(maximum, gray);
-  }
-  const contrastRange = Math.max(1, maximum - minimum);
-  const stretchedHistogram = new Array<number>(256).fill(0);
-  for (let index = 0; index < imageData.data.length; index += 4) {
-    const stretched = Math.round(((imageData.data[index] - minimum) / contrastRange) * 255);
-    imageData.data[index] = stretched;
-    imageData.data[index + 1] = stretched;
-    imageData.data[index + 2] = stretched;
-    stretchedHistogram[stretched] += 1;
-  }
-  const otsuThreshold = getOtsuThreshold(stretchedHistogram, width * height);
-  const thresholded = document.createElement('canvas');
-  thresholded.width = width;
-  thresholded.height = height;
-  const thresholdContext = thresholded.getContext('2d');
-  const inverted = document.createElement('canvas');
-  inverted.width = width;
-  inverted.height = height;
-  const invertedContext = inverted.getContext('2d');
-  if (!thresholdContext || !invertedContext) throw new Error('Your browser could not prepare the image.');
-  const thresholdData = thresholdContext.createImageData(width, height);
-  const invertedData = invertedContext.createImageData(width, height);
-  for (let index = 0; index < imageData.data.length; index += 4) {
-    const value = imageData.data[index] > otsuThreshold ? 255 : 0;
-    thresholdData.data[index] = value;
-    thresholdData.data[index + 1] = value;
-    thresholdData.data[index + 2] = value;
-    thresholdData.data[index + 3] = 255;
-    invertedData.data[index] = 255 - value;
-    invertedData.data[index + 1] = 255 - value;
-    invertedData.data[index + 2] = 255 - value;
-    invertedData.data[index + 3] = 255;
-  }
-  thresholdContext.putImageData(thresholdData, 0, 0);
-  invertedContext.putImageData(invertedData, 0, 0);
-  return [normal, thresholded, inverted];
+  context.drawImage(image, crop.x * scaleX, crop.y * scaleY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
-function getOtsuThreshold(histogram: number[], total: number) {
-  let sum = 0;
-  for (let value = 0; value < histogram.length; value += 1) sum += value * histogram[value];
-  let backgroundWeight = 0;
-  let backgroundSum = 0;
-  let bestVariance = -1;
-  let threshold = 127;
-  for (let value = 0; value < histogram.length; value += 1) {
-    backgroundWeight += histogram[value];
-    if (!backgroundWeight) continue;
-    const foregroundWeight = total - backgroundWeight;
-    if (!foregroundWeight) break;
-    backgroundSum += value * histogram[value];
-    const backgroundMean = backgroundSum / backgroundWeight;
-    const foregroundMean = (sum - backgroundSum) / foregroundWeight;
-    const variance = backgroundWeight * foregroundWeight * (backgroundMean - foregroundMean) ** 2;
-    if (variance > bestVariance) {
-      bestVariance = variance;
-      threshold = value;
-    }
-  }
-  return threshold;
+async function canvasBase64(canvas: HTMLCanvasElement) {
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Your browser could not prepare the cropped image.')), 'image/jpeg', 0.88);
+  });
+  if (blob.size > 8 * 1024 * 1024) throw new Error('The cropped image is too large to send. Choose a tighter crop.');
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the cropped image.'));
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Could not read the cropped image.'));
+        return;
+      }
+      resolve(reader.result.split(',')[1] ?? '');
+    };
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function MeterScanner({ onClose, onSaved }: Props) {
   const toast = useToast();
-  const workerRef = useRef<Worker | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const imageUrlsRef = useRef<string[]>([]);
@@ -150,16 +87,15 @@ export function MeterScanner({ onClose, onSaved }: Props) {
   const [dateTime, setDateTime] = useState(localDateTimeValue);
   const [decimalLastDigit, setDecimalLastDigit] = useState(false);
   const [meterReset, setMeterReset] = useState(false);
+  const [consent, setConsent] = useState(false);
   const [manualMode, setManualMode] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const imageUrls = imageUrlsRef.current;
     return () => {
       imageUrls.forEach((url) => URL.revokeObjectURL(url));
-      if (workerRef.current) void workerRef.current.terminate();
     };
   }, []);
 
@@ -175,8 +111,10 @@ export function MeterScanner({ onClose, onSaved }: Props) {
       return;
     }
     setFile(nextFile);
+    setConsent(false);
     setManualMode(false);
     setResultValue('');
+    setOcrText('');
     setConfidence(null);
     setPreviewUrl('');
     const url = URL.createObjectURL(nextFile);
@@ -197,55 +135,28 @@ export function MeterScanner({ onClose, onSaved }: Props) {
 
   async function recognizeDigits() {
     setError('');
+    if (!consent) {
+      setError('Consent to sending the cropped meter photo to Gemini before scanning.');
+      return;
+    }
     if (!imageRef.current || !completedCrop?.width || !completedCrop.height) {
       setError('Crop around the meter digits before scanning.');
       return;
     }
     setBusy(true);
-    setProgress(0);
     try {
-      const variants = makeVariants(imageRef.current, completedCrop);
-      setPreviewUrl(variants[0].toDataURL('image/png'));
-      if (!workerRef.current) {
-        workerRef.current = await createWorker('eng', 1, {
-          logger: (message) => {
-            if (message.status === 'recognizing text' && typeof message.progress === 'number') {
-              setProgress(Math.round(message.progress * 100));
-            }
-          },
-        });
-      }
-      await workerRef.current.setParameters({
-        tessedit_char_whitelist: '0123456789.',
-        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+      const cropped = makeCrop(imageRef.current, completedCrop);
+      setPreviewUrl(cropped.toDataURL('image/jpeg', 0.75));
+      const result = await api<MeterAnalysis>('/assistant/readings/analyse', {
+        method: 'POST',
+        json: { consent: true, mimeType: 'image/jpeg', fileBase64: await canvasBase64(cropped) },
       });
-      const results: { text: string; confidence: number; value: string }[] = [];
-      for (let index = 0; index < variants.length; index += 1) {
-        const recognition = await workerRef.current.recognize(variants[index]);
-        const text = recognition.data.text.trim();
-        const candidate = text.match(/\d+(?:\.\d+)?/g)?.find((value) => {
-          const digits = value.replace(/\D/g, '');
-          return digits.length >= 3 && digits.length <= 8;
-        });
-        if (candidate) results.push({ text, confidence: recognition.data.confidence, value: candidate });
-        setProgress(Math.round(((index + 1) / variants.length) * 100));
-      }
-      results.sort((a, b) => b.confidence - a.confidence);
-      const best = results[0];
-      if (!best) {
-        setError('Could not confidently read 3–8 meter digits. Try a tighter crop or enter the reading manually.');
-        return;
-      }
-      setResultValue(best.value);
-      setOriginalValue(best.value);
-      setOcrText(best.text);
-      setConfidence(best.confidence);
+      setResultValue(String(result.readingKwh));
+      setOriginalValue(String(result.readingKwh));
+      setOcrText(result.rawText);
+      setConfidence(result.confidence);
     } catch (reason) {
       const message = errorMessage(reason, 'The meter image could not be read.');
-      if (workerRef.current) {
-        await workerRef.current.terminate();
-        workerRef.current = null;
-      }
       setError(message);
       toast(message, 'error');
     } finally {
@@ -314,7 +225,7 @@ export function MeterScanner({ onClose, onSaved }: Props) {
 
         <div className="mt-5 flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Reading method">
           <button type="button" onClick={() => { setManualMode(false); setResultValue(''); }} role="tab" aria-selected={!manualMode} className={`flex-1 rounded-lg px-3 py-2 text-sm font-bold ${!manualMode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Scan a photo</button>
-          <button type="button" onClick={() => { setManualMode(true); setFile(null); setImageUrl(''); setResultValue(''); setConfidence(null); }} role="tab" aria-selected={manualMode} className={`flex-1 rounded-lg px-3 py-2 text-sm font-bold ${manualMode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Type manually</button>
+          <button type="button" onClick={() => { setManualMode(true); setFile(null); setImageUrl(''); setResultValue(''); setConfidence(null); setConsent(false); }} role="tab" aria-selected={manualMode} className={`flex-1 rounded-lg px-3 py-2 text-sm font-bold ${manualMode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Type manually</button>
         </div>
 
         {!manualMode && (
@@ -343,16 +254,15 @@ export function MeterScanner({ onClose, onSaved }: Props) {
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <button type="button" className="text-sm font-semibold text-slate-600 underline" onClick={() => inputRef.current?.click()}>Choose a different photo</button>
                   <input ref={inputRef} className="sr-only" type="file" accept="image/*" capture="environment" onChange={onInputChange} aria-label="Choose another meter photo" />
-                  <Button onClick={recognizeDigits} loading={busy} disabled={!completedCrop}>Read digits</Button>
+                  <Button onClick={recognizeDigits} loading={busy} disabled={!completedCrop || !consent}>Read with Gemini</Button>
                 </div>
               </div>
             )}
 
+            {imageUrl && <label className="flex items-start gap-2 rounded-xl border border-slate-200 p-3 text-xs leading-5 text-slate-600"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} className="mt-1 accent-emerald-700" /><span>I agree to send only this cropped meter photo to Google Gemini to read the digits. EnergiaHub does not retain the photo. I will check the result before saving.</span></label>}
+
             {busy && (
-              <div className="rounded-xl bg-emerald-50 p-3" aria-live="polite">
-                <div className="flex justify-between text-xs font-bold text-emerald-900"><span>Reading your meter…</span><span>{progress}%</span></div>
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-emerald-100"><div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${progress}%` }} /></div>
-              </div>
+              <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-900" aria-live="polite">Gemini is reading the cropped meter photo…</p>
             )}
 
             {previewUrl && <div className="flex items-center gap-3 rounded-xl border border-slate-100 p-3"><img src={previewUrl} alt="Processed meter digit crop" className="h-16 max-w-40 rounded bg-slate-100 object-contain" /><p className="text-xs text-slate-500">Enhanced crop used to recognize the meter digits.</p></div>}

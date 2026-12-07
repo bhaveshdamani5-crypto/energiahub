@@ -9,7 +9,7 @@ export interface RoofAreaResult {
   imageryQuality?: string;
   imageryDate?: string;
   center?: { lat: number; lng: number };
-  reason?: 'NOT_CONFIGURED' | 'NO_COVERAGE' | 'UNAVAILABLE' | 'INVALID_DATA';
+  reason?: 'NOT_CONFIGURED' | 'API_REJECTED' | 'NO_COVERAGE' | 'UNAVAILABLE' | 'INVALID_DATA';
 }
 
 interface GoogleSolarResponse {
@@ -51,7 +51,7 @@ export async function getSatelliteRoofArea(lat: number, lng: number): Promise<Ro
     if (response.status === 404) return { available: false, reason: 'NO_COVERAGE' };
     if (response.status === 403) {
       console.warn('Google Solar API rejected the request. Check API enablement, billing, and key restrictions.');
-      return { available: false, reason: 'NOT_CONFIGURED' };
+      return { available: false, reason: 'API_REJECTED' };
     }
     if (!response.ok) {
       console.warn(`Google Solar API returned HTTP ${response.status}.`);

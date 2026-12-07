@@ -7,7 +7,24 @@ import { prisma } from '../lib/prisma';
 const app = buildApp();
 const password = 'Passw0rd!1';
 const originalGoogleMapsApiKey = env.GOOGLE_MAPS_API_KEY;
-const solarInput = { lat: 12.9716, lng: 77.5946, roofAreaM2: 100 };
+const originalGeminiApiKey = env.GEMINI_API_KEY;
+const solarInput = { lat: 12.9716, lng: 77.5946, roofAreaM2: 100, monthlyConsumptionKwh: 500 };
+const geminiEstimateInput = {
+  consent: true,
+  roofAreaM2: 100,
+  peakSunHours: 5.2,
+  monthlyConsumptionKwh: 500,
+  tariffInrPerKwh: 8,
+  costPerKwInr: 60000,
+  areaPerKwM2: 10,
+  usableRoofFraction: 0.7,
+  performanceRatio: 0.75,
+  daysPerMonth: 30,
+  subsidyEnabled: true,
+  subsidyFirst2KwInrPerKw: 30000,
+  subsidy3rdKwInr: 18000,
+  subsidyMaxInr: 78000,
+};
 let owner: { token: string };
 let other: { token: string };
 
@@ -35,6 +52,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   env.GOOGLE_MAPS_API_KEY = originalGoogleMapsApiKey;
+  env.GEMINI_API_KEY = originalGeminiApiKey;
   vi.restoreAllMocks();
 });
 
@@ -52,8 +70,8 @@ describe('solar estimate and saved assessment API', () => {
     expect(response.body.data.sunHoursSource).toBe('NASA_POWER');
     expect(response.body.data.result).toMatchObject({
       usableAreaM2: 70,
-      recommendedCapacityKw: 7,
-      monthlyGenerationKwh: 819,
+      recommendedCapacityKw: 4.27,
+      monthlyGenerationKwh: 499.5,
       subsidyInr: 78000,
     });
     expect(response.body.data.assumptions).toMatchObject({
@@ -61,6 +79,33 @@ describe('solar estimate and saved assessment API', () => {
       peakSunHours: 5.2,
       performanceRatio: 0.75,
     });
+  });
+
+  it('uses the selected PM Surya Ghar CFA tier and rejects missing monthly usage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(nasaResponse(5.2));
+    const response = await request(app).post('/api/solar/estimate').send({
+      ...solarInput,
+      stateCategory: 'SPECIAL',
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.data.result).toMatchObject({
+      recommendedCapacityKw: 4.27,
+      grossCostInr: 213500,
+      subsidyInr: 85800,
+      netCostInr: 127700,
+    });
+    expect(response.body.data.assumptions).toMatchObject({
+      stateCategory: 'SPECIAL',
+      subsidyFirst2KwInrPerKw: 33000,
+      subsidy3rdKwInr: 19800,
+      subsidyMaxInr: 85800,
+    });
+    const missingConsumption = await request(app).post('/api/solar/estimate').send({
+      lat: solarInput.lat,
+      lng: solarInput.lng,
+      roofAreaM2: solarInput.roofAreaM2,
+    });
+    expect(missingConsumption.status).toBe(400);
   });
 
   it('validates estimate input and falls back when NASA is unavailable', async () => {
@@ -71,6 +116,79 @@ describe('solar estimate and saved assessment API', () => {
     const response = await request(app).post('/api/solar/estimate').send({ ...solarInput, lat: 31.2 });
     expect(response.status).toBe(200);
     expect(response.body.data).toMatchObject({ peakSunHours: 5, sunHoursSource: 'FALLBACK' });
+  });
+
+  it('requires explicit consent and a configured Gemini key for experimental estimates', async () => {
+    env.GEMINI_API_KEY = '';
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const noConsent = await request(app).post('/api/solar/gemini-estimate').send({ ...geminiEstimateInput, consent: false });
+    expect(noConsent.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const noKey = await request(app).post('/api/solar/gemini-estimate').send(geminiEstimateInput);
+    expect(noKey.status).toBe(501);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns a validated Gemini estimate without sending the precise location', async () => {
+    env.GEMINI_API_KEY = 'test-gemini-key';
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              recommendedCapacityKw: 4.27,
+              monthlyGenerationKwh: 499.59,
+              monthlySavingsInr: 3996.72,
+              netCostInr: 178200,
+              paybackYears: 3.71,
+            }),
+          }],
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const response = await request(app).post('/api/solar/gemini-estimate').send(geminiEstimateInput);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual({
+      recommendedCapacityKw: 4.27,
+      monthlyGenerationKwh: 499.59,
+      monthlySavingsInr: 3996.72,
+      netCostInr: 178200,
+      paybackYears: 3.71,
+    });
+    const requestBody = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+    const prompt = requestBody.contents[0].parts[0].text as string;
+    expect(prompt).not.toContain(String(solarInput.lat));
+    expect(prompt).not.toContain(String(solarInput.lng));
+    expect(requestBody.generationConfig.responseMimeType).toBe('application/json');
+    expect(await request(app).post('/api/solar/gemini-estimate').send({ ...geminiEstimateInput, lat: solarInput.lat })).toMatchObject({ status: 400 });
+  });
+
+  it('rejects Gemini output outside the physical estimate bounds', async () => {
+    env.GEMINI_API_KEY = 'test-gemini-key';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              recommendedCapacityKw: 999,
+              monthlyGenerationKwh: 100000,
+              monthlySavingsInr: 1000000,
+              netCostInr: 0,
+              paybackYears: 0,
+            }),
+          }],
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const response = await request(app).post('/api/solar/gemini-estimate').send(geminiEstimateInput);
+
+    expect(response.status).toBe(502);
+    expect(response.body.error.code).toBe('UPSTREAM_ERROR');
+    expect(response.body.error.message).toContain('out-of-range');
   });
 
   it('requires login to save and limits assessments to their owner', async () => {
@@ -164,7 +282,7 @@ describe('geocoding API', () => {
         geometry: { location: { lat: 37.422, lng: -122.084 } },
       }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const response = await request(app).get('/api/geo/search?q=1600%20Amphitheatre%20Parkway');
+    const response = await request(app).get('/api/geo/search?q=1600%20Amphitheatre%20Parkway&near=bengaluru');
     expect(response.status).toBe(200);
     expect(response.body.data[0]).toMatchObject({
       displayName: '1600 Amphitheatre Parkway, Mountain View, CA, USA',
@@ -174,6 +292,36 @@ describe('geocoding API', () => {
     const requestUrl = new URL(String(fetch.mock.calls[0]?.[0]));
     expect(requestUrl.origin).toBe('https://maps.googleapis.com');
     expect(requestUrl.searchParams.get('address')).toBe('1600 Amphitheatre Parkway');
+    expect(requestUrl.searchParams.get('region')).toBe('in');
+    expect(requestUrl.searchParams.get('bounds')).toBe('12.55,77.15|13.3,78.1');
+  });
+
+  it('prioritizes Bengaluru results while searching an ambiguous local area', async () => {
+    env.GOOGLE_MAPS_API_KEY = 'test-google-key';
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      status: 'OK',
+      results: [
+        {
+          formatted_address: 'Indiranagar, Delhi, India',
+          geometry: { location: { lat: 28.6139, lng: 77.209 } },
+        },
+        {
+          formatted_address: 'Indiranagar, Bengaluru, Karnataka, India',
+          geometry: { location: { lat: 12.9784, lng: 77.6408 } },
+        },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const response = await request(app).get('/api/geo/search?q=Indiranagar&near=bengaluru');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data[0]).toMatchObject({
+      displayName: 'Indiranagar, Bengaluru, Karnataka, India',
+      lat: 12.9784,
+      lng: 77.6408,
+    });
+    expect(response.body.data[1].displayName).toBe('Indiranagar, Delhi, India');
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('maps.googleapis.com');
   });
 
   it('falls back to OpenStreetMap when Google geocoding is not configured correctly', async () => {
@@ -186,10 +334,13 @@ describe('geocoding API', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify([
         { display_name: 'Paris, France', lat: '48.8566', lon: '2.3522' },
       ]), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const response = await request(app).get('/api/geo/search?q=Paris%20France');
+    const response = await request(app).get('/api/geo/search?q=Paris%20France&near=bengaluru');
     expect(response.status).toBe(200);
     expect(response.body.data[0]).toMatchObject({ displayName: 'Paris, France', lat: 48.8566, lng: 2.3522 });
     expect(fetch).toHaveBeenCalledTimes(2);
+    const osmUrl = new URL(String(fetch.mock.calls[1]?.[0]));
+    expect(osmUrl.searchParams.get('viewbox')).toBe('77.15,13.3,78.1,12.55');
+    expect(osmUrl.searchParams.get('bounded')).toBe('0');
   });
 
   it('uses the Photon geocoder if Nominatim is unavailable', async () => {
@@ -202,10 +353,13 @@ describe('geocoding API', () => {
         }],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const response = await request(app).get('/api/geo/search?q=Paris%20Photon');
+    const response = await request(app).get('/api/geo/search?q=Paris%20Photon&near=bengaluru');
     expect(response.status).toBe(200);
     expect(response.body.data[0]).toMatchObject({ displayName: 'Paris, France', lat: 48.8566, lng: 2.3522 });
-    expect(String(fetch.mock.calls[1]?.[0])).toContain('photon.komoot.io/api');
+    const photonUrl = new URL(String(fetch.mock.calls[1]?.[0]));
+    expect(photonUrl.origin).toBe('https://photon.komoot.io');
+    expect(photonUrl.searchParams.get('lat')).toBe('12.9716');
+    expect(photonUrl.searchParams.get('lon')).toBe('77.5946');
   });
 });
 
@@ -214,6 +368,63 @@ describe('optional Google snapshot', () => {
     const response = await request(app).get('/api/solar/static-map?lat=12.97&lng=77.59');
     expect(response.status).toBe(501);
     expect(response.body.error.code).toBe('NOT_CONFIGURED');
+  });
+
+  describe('OpenStreetMap building footprints', () => {
+    it('selects a mapped building outline containing the requested pin', async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+        elements: [{
+          type: 'way',
+          tags: { building: 'yes' },
+          geometry: [
+            { lat: 19.076, lon: 72.878 },
+            { lat: 19.076, lon: 72.879 },
+            { lat: 19.077, lon: 72.879 },
+            { lat: 19.077, lon: 72.878 },
+            { lat: 19.076, lon: 72.878 },
+          ],
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+      const response = await request(app).get('/api/solar/building-footprint?lat=19.0765&lng=72.8785');
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual({
+        available: true,
+        polygon: [
+          [19.076, 72.878],
+          [19.076, 72.879],
+          [19.077, 72.879],
+          [19.077, 72.878],
+        ],
+      });
+      expect(String(fetch.mock.calls[0]?.[0])).toBe('https://overpass-api.de/api/interpreter');
+      expect(String(fetch.mock.calls[0]?.[1]?.body)).toContain('way%5B%22building%22%5D');
+    });
+
+    it('reports no coverage when no mapped building contains the pin', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+        elements: [{
+          type: 'way',
+          tags: { building: 'yes' },
+          geometry: [
+            { lat: 18.5209, lon: 73.857 },
+            { lat: 18.5209, lon: 73.8575 },
+            { lat: 18.5213, lon: 73.8575 },
+            { lat: 18.5213, lon: 73.857 },
+            { lat: 18.5209, lon: 73.857 },
+          ],
+        }],
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }));
+
+      const response = await request(app).get('/api/solar/building-footprint?lat=18.5204&lng=73.8567');
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual({ available: false, reason: 'NO_COVERAGE' });
+    });
   });
 
   it('reports Google Solar roof area when imagery covers the pin', async () => {
@@ -243,6 +454,17 @@ describe('optional Google snapshot', () => {
     const response = await request(app).get('/api/solar/roof-area?lat=-55&lng=170');
     expect(response.status).toBe(200);
     expect(response.body.data).toEqual({ available: false, reason: 'NO_COVERAGE' });
+  });
+
+  it('distinguishes Google Solar API permission errors from missing configuration', async () => {
+    env.GOOGLE_MAPS_API_KEY = 'test-google-key';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      error: { code: 403, status: 'PERMISSION_DENIED', message: 'Permission denied on the service.' },
+    }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const response = await request(app).get('/api/solar/roof-area?lat=12.9717&lng=77.5946');
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual({ available: false, reason: 'API_REJECTED' });
   });
 
   it('sums covered roof segments when whole-roof statistics are not provided', async () => {

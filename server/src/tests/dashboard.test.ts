@@ -71,6 +71,21 @@ describe('readings and dashboard API', () => {
     expect(JSON.stringify(response.body)).not.toMatch(/NaN|Infinity/);
   });
 
+  it('shows weekly XP separately from all-time XP in the global updates feed', async () => {
+    const now = new Date();
+    await prisma.pointEvent.createMany({
+      data: [
+        { userId: userA.id, type: 'READING', points: 12, createdAt: now },
+        { userId: userA.id, type: 'READING', points: 700, createdAt: new Date(now.getTime() - 8 * 86_400_000) },
+      ],
+    });
+    await prisma.user.update({ where: { id: userA.id }, data: { points: 712 } });
+
+    const response = await request(app).get('/api/dashboard/notifications').set('Authorization', `Bearer ${userA.token}`);
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ pointsTotal: 712, weeklyPoints: 12, hasReadingThisWeek: false });
+  });
+
   it('prevents a user from deleting another user’s reading', async () => {
     const created = await addReading(userA.token, 1000);
     const readingId = created.body.data.reading.id;
@@ -85,6 +100,70 @@ describe('readings and dashboard API', () => {
     expect(response.status).toBe(200);
     expect(response.body.data.leaderboard.some((row: { isMe: boolean }) => row.isMe)).toBe(true);
     expect(JSON.stringify(response.body)).not.toContain('dashboard-a@energiahub.test');
+  });
+
+  it('ranks leaderboard users by current-week awards, not their all-time points', async () => {
+    const now = new Date();
+    const priorWeek = new Date(now.getTime() - 8 * 86_400_000);
+    await Promise.all([
+      prisma.pointEvent.create({ data: { userId: userA.id, type: 'READING', points: 10, createdAt: now } }),
+      prisma.pointEvent.create({ data: { userId: userA.id, type: 'READING', points: 800, createdAt: priorWeek } }),
+      prisma.pointEvent.create({ data: { userId: userB.id, type: 'READING', points: 25, createdAt: now } }),
+      prisma.pointEvent.create({ data: { userId: userB.id, type: 'READING', points: 900, createdAt: priorWeek } }),
+      prisma.user.update({ where: { id: userA.id }, data: { points: 5000 } }),
+      prisma.user.update({ where: { id: userB.id }, data: { points: 20 } }),
+    ]);
+
+    const response = await request(app).get('/api/leaderboard?scope=ward').set('Authorization', `Bearer ${userA.token}`);
+    expect(response.status).toBe(200);
+    expect(response.body.data.leaderboard.slice(0, 2).map((row: { points: number }) => row.points)).toEqual([25, 10]);
+    expect(response.body.data.leaderboard[0]).toMatchObject({ name: 'Another U.', rank: 1, points: 25 });
+    expect(new Date(`${response.body.data.weekStart}T00:00:00.000Z`).getUTCDay()).toBe(1);
+  });
+
+  it('ranks all-time leaderboard entries using genuine accumulated user points', async () => {
+    await Promise.all([
+      prisma.user.update({ where: { id: userA.id }, data: { ward: 'All-time Test Ward', points: 240 } }),
+      prisma.user.update({ where: { id: userB.id }, data: { ward: 'All-time Test Ward', points: 80 } }),
+    ]);
+
+    const response = await request(app)
+      .get('/api/leaderboard?scope=ward&period=alltime')
+      .set('Authorization', `Bearer ${userA.token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ period: 'alltime', weekStart: null });
+    expect(response.body.data.leaderboard.map((row: { points: number }) => row.points)).toEqual([240, 80]);
+  });
+
+  it('returns the current member rank and excludes seeded demo personas', async () => {
+    const demoPeer = await register('neighbor01@energiahub.test', 'Fictional Seed');
+    await Promise.all([
+      prisma.user.update({ where: { id: userA.id }, data: { points: 42 } }),
+      prisma.user.update({ where: { id: demoPeer.id }, data: { points: 900 } }),
+    ]);
+
+    const response = await request(app)
+      .get('/api/leaderboard?scope=ward&period=alltime')
+      .set('Authorization', `Bearer ${userA.token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.leaderboard).toEqual([
+      expect.objectContaining({ name: 'Dashboard U.', rank: 1, points: 42, isMe: true }),
+    ]);
+    expect(response.body.data.myStanding).toMatchObject({ name: 'Dashboard U.', rank: 1, points: 42, rankedMembers: 1 });
+    expect(JSON.stringify(response.body)).not.toContain('Fictional Seed');
+  });
+
+  it('does not rank users who have no points in the selected period', async () => {
+    await prisma.user.update({ where: { id: userA.id }, data: { ward: 'Zero Score Test Ward' } });
+
+    const response = await request(app)
+      .get('/api/leaderboard?scope=ward&period=week')
+      .set('Authorization', `Bearer ${userA.token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.leaderboard).toEqual([]);
   });
 
   it('falls back from too few ward peers to qualified city peers', async () => {

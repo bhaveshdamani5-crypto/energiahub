@@ -7,7 +7,7 @@
 
 ## 0. HOW YOU (THE AI IDE) MUST WORK — READ FIRST
 
-1. **Build order is fixed:** `Phase 0 (Foundation)` → `Phase 1: MODULE 2 (Solar Calculator)` → `Phase 2: MODULE 1 (Energy Dashboard)` → `Phase 3: MODULE 3 (VPP Map)`.
+1. **Build order is fixed:** `Phase 0 (Foundation)` → `Phase 1: MODULE 2 (Solar Calculator)` → `Phase 2: MODULE 1 (Energy Dashboard)`. The former community map module has been retired and must not be recreated.
 2. **Modules 4, 5, 6, 7 are OUT OF SCOPE right now.** Do not create their pages, tables, routes or stubs beyond what Phase 0 explicitly says (disabled nav links only).
 3. **Hard stop gates.** At the end of every phase there is a `🛑 GATE`. When you reach it you must:
    - run every automated check listed,
@@ -32,7 +32,7 @@
 |---|--------|-------------|
 | 2 | Solar Rooftop Potential Calculator | **Phase 1 (first)** |
 | 1 | Personal Energy Dashboard (OCR + gamified) | **Phase 2 (second)** |
-| 3 | Community Virtual Power Plant (VPP) Map | **Phase 3 (third)** |
+| 3 | Retired community map | Removed |
 | 4 | Crowdsourced Outage Map | later — NOT NOW |
 | 5 | Awareness Engine | later — NOT NOW |
 | 6 | Marketplace & Group-Buy | later — NOT NOW |
@@ -51,19 +51,18 @@
 | Charts | Recharts |
 | Maps | Leaflet 1.9 + `react-leaflet` 4.x + OpenStreetMap tiles; **Esri World Imagery** tiles for free satellite view |
 | Geometry | `@turf/area`, `@turf/helpers` (geodesic polygon area) |
-| OCR | `tesseract.js` v5 (runs in the browser) + `react-image-crop` |
+| OCR | Gemini API via the authenticated server route + `react-image-crop`; cropped images require explicit consent and are not retained |
 | Backend | Node.js + Express 4 + TypeScript (CommonJS output), `tsx` for dev |
 | Validation | `zod` |
 | ORM / DB | Prisma 5 + SQLite |
 | Auth | `bcryptjs` + `jsonwebtoken` (JWT sent as `Authorization: Bearer`) |
 | Security | `helmet`, `cors`, `express-rate-limit` |
-| Weather | OpenWeatherMap (free tier) with **automatic mock fallback** if no API key |
 | Sun-hours data | **NASA POWER API** (free, no key) with fallback constant |
 | Geocoding | Nominatim (OpenStreetMap) proxied through our server |
 | Tests | Vitest (server unit + API tests via `supertest`) |
 | Dev DB | Local SQLite file; no database server or Docker required |
 
-> Why NASA POWER? OpenWeatherMap's free tier does not return solar irradiance. NASA POWER gives long-term average daily solar radiation (kWh/m²/day), which equals **peak sun-hours**. OpenWeatherMap is used for *live* weather (cloud cover, sunrise/sunset) in Module 3.
+> Why NASA POWER? It gives long-term average daily solar radiation (kWh/m²/day), which equals **peak sun-hours**.
 
 ---
 
@@ -85,13 +84,11 @@ energiahub/
 │  │  │  ├─ solar/page.tsx               (Module 2)
 │  │  │  ├─ dashboard/page.tsx           (Module 1)
 │  │  │  ├─ leaderboard/page.tsx         (Module 1)
-│  │  │  └─ vpp/page.tsx                 (Module 3)
 │  │  ├─ components/
 │  │  │  ├─ ui/                          (Button, Card, Input, Select, Spinner, Toast, StatCard, Modal)
 │  │  │  ├─ layout/                      (Navbar, Footer, AuthGuard)
 │  │  │  ├─ solar/                       (Module 2 components)
 │  │  │  ├─ dashboard/                   (Module 1 components)
-│  │  │  └─ vpp/                         (Module 3 components)
 │  │  ├─ lib/ (api.ts, auth.tsx, format.ts)
 │  │  └─ types/
 │  ├─ .env.local.example
@@ -103,9 +100,9 @@ energiahub/
    │  ├─ app.ts                           (builds express app — exported for tests)
    │  ├─ config/ (env.ts, constants.ts)
    │  ├─ middleware/ (auth.ts, error.ts, validate.ts)
-   │  ├─ routes/ (auth.ts, config.ts, geo.ts, solar.ts, readings.ts, dashboard.ts, leaderboard.ts, installations.ts, vpp.ts)
-   │  ├─ services/ (sunHours.ts, weather.ts, geocode.ts, gamification.ts)
-   │  ├─ lib/ (solarCalc.ts, usage.ts, tariff.ts, vppCalc.ts, prisma.ts, httpError.ts)
+   │  ├─ routes/ (auth.ts, config.ts, geo.ts, solar.ts, readings.ts, dashboard.ts, leaderboard.ts)
+   │  ├─ services/ (sunHours.ts, geocode.ts, gamification.ts)
+   │  ├─ lib/ (solarCalc.ts, usage.ts, tariff.ts, prisma.ts, httpError.ts)
    │  └─ tests/
    ├─ .env.example
    └─ package.json
@@ -137,7 +134,6 @@ DATABASE_URL="file:./dev.db"
 JWT_SECRET="change-me-to-a-long-random-string"
 JWT_EXPIRES_IN="7d"
 CLIENT_ORIGIN="http://localhost:3000"
-OPENWEATHER_API_KEY=""
 GOOGLE_MAPS_API_KEY=""
 NOMINATIM_USER_AGENT="EnergiaHub/1.0 (mini-project; contact: your-email@example.com)"
 ```
@@ -145,7 +141,7 @@ NOMINATIM_USER_AGENT="EnergiaHub/1.0 (mini-project; contact: your-email@example.
 ```
 NEXT_PUBLIC_API_URL=http://localhost:4000
 ```
-`server/src/config/env.ts` must parse env with zod and crash at startup with a clear message when a required variable is missing/invalid. `OPENWEATHER_API_KEY` and `GOOGLE_MAPS_API_KEY` are optional.
+`server/src/config/env.ts` must parse env with zod and crash at startup with a clear message when a required variable is missing/invalid. `GOOGLE_MAPS_API_KEY` is optional.
 
 ### 4.3 Constants (`server/src/config/constants.ts`) — single place for every tunable number
 ```ts
@@ -201,7 +197,7 @@ export const CONSTANTS = {
 3. Default marker icons break in bundlers. Fix with `L.Icon.Default.mergeOptions({ iconRetinaUrl, iconUrl, shadowUrl })` using the `leaflet/dist/images/*` imports, or use `L.divIcon`/`CircleMarker` (preferred).
 4. The map container needs an explicit height (e.g. `h-[500px]`), else it is invisible.
 5. Use **react-leaflet v4** with **React 18**. Do not upgrade to react-leaflet v5 / React 19.
-6. Tesseract.js: create the worker once, terminate on unmount; never run it on the server.
+6. Gemini image analysis: send only the user-approved cropped meter image to the server; never expose the Gemini API key in the browser.
 7. Nominatim policy: max 1 request/second, descriptive `User-Agent`, cache results. That is why geocoding goes via our server.
 8. Express + Prisma: use one shared `PrismaClient` instance (`lib/prisma.ts`).
 9. Windows paths/line endings: add `.gitattributes` with `* text=auto`.
@@ -261,7 +257,7 @@ Run the first migration named `init`.
 ### Step 0.5 — Client shell
 - `lib/api.ts`: typed `fetch` wrapper that adds the bearer token, unwraps the envelope, throws an `ApiError` with `message`.
 - `lib/auth.tsx`: React context (`user`, `token`, `login`, `logout`, `loading`), token in `localStorage`, loads `/auth/me` on start.
-- Components: `Navbar` (logo "EnergiaHub", links: **Dashboard, Solar Calculator, VPP Map, Leaderboard**, plus **Outage Map, Learn, Marketplace, Admin** rendered as disabled with a "Soon" chip; login/logout; mobile hamburger), `Footer` (SDG 7, 11, 13 badges), `AuthGuard`, and `ui/*` primitives (`Button`, `Card`, `Input`, `Select`, `Spinner`, `StatCard`, `Toast`).
+- Components: `Navbar` (logo "EnergiaHub", links: **Dashboard, Solar Calculator, Leaderboard**, plus **Outage Map, Learn, Marketplace, Admin** rendered as disabled with a "Soon" chip; login/logout; mobile hamburger), `Footer` (SDG 7, 11, 13 badges), `AuthGuard`, and `ui/*` primitives (`Button`, `Card`, `Input`, `Select`, `Spinner`, `StatCard`, `Toast`).
 - Pages: landing (`/`) with hero "**SEE · ACT · TOGETHER**" and three cards linking to modules; `/login`; `/register` (fields incl. ward and household size).
 - Landing page links to Module pages that don't exist yet are shown only when that phase is complete — for now link only to `/solar`.
 
@@ -449,7 +445,7 @@ Update `PROGRESS.md`, print the checklist, then **STOP** and wait for `MODULE 2 
 
 # PHASE 2 — MODULE 1: PERSONAL ENERGY DASHBOARD (OCR + GAMIFIED)
 
-**User story:** Once a week I photograph my electricity meter. The app reads the number in my browser (OCR), I confirm it, and I see units used, money spent, CO₂, comparison with last month and with similar homes nearby, plus points, badges and a leaderboard.
+**User story:** I can upload a bill photo to extract monthly billed units and cost, or photograph my meter to read its cumulative register. I confirm either value or enter it manually. Bill units and cumulative meter readings are stored separately. The dashboard shows consumption, cost, CO₂, points, badges and the weekly leaderboard.
 
 > Meter OCR is never 100% accurate. The **confirm/edit step is mandatory** — OCR pre-fills, the human verifies. This makes the demo reliable.
 
@@ -517,6 +513,8 @@ Tests with hand-made fixtures: two readings 10 days apart (1000 → 1100) → pe
   - If there is a previous reading and `readingKwh < previous` and `isBaseline` is not true → **409 CONFLICT** with message "Reading is lower than your last one. If your meter was replaced or reset, tick 'New meter / reset'."
   - First reading is automatically a baseline. Calls `onReadingSaved`. Returns the saved reading plus `pointsEarned` and `newBadges`.
 - `GET /api/readings` (auth): history, newest first, paginated.
+- `POST /api/assistant/readings/analyse` (auth, explicit consent): Gemini OCR for a cropped meter photo; returns review-required digits and confidence, does not store the photo.
+- `GET /api/dashboard/notifications` (auth): all-time/weekly XP, weekly meter check-in and streak, recent XP awards and badges for the global navigation panel.
 - `DELETE /api/readings/:id` (auth, owner): allowed (recompute is derived on the fly).
 - `GET /api/dashboard/summary` (auth) → single payload:
 ```json
@@ -537,24 +535,22 @@ Tests with hand-made fixtures: two readings 10 days apart (1000 → 1100) → pe
   - **Peers** = other users in the same `ward` with `householdSize` within ±1 who have ≥ 7 days of data in the last 30 days. If fewer than 3 → fall back to same `city` → if still < 3 → `scope:"none"`. Never expose individual peer data.
   - `tip`: rule-based, e.g. above peers → "Homes like yours use X% less — try cutting standby loads"; improving → praise; no data → "Add your first meter photo to start."
   - When there are 0 or 1 readings return `hasData:false` with zeros (no NaN).
-- `GET /api/leaderboard?scope=ward|city&limit=20` (auth): `[{ rank, name (first name + last initial), ward, points, badges: count, isMe }]`. Calls `awardMonthlySavers(previousMonth)` first. Privacy: never return emails.
+- `GET /api/leaderboard?scope=ward|city&limit=20` (auth): `{ scope, weekStart (YYYY-MM-DD, IST), leaderboard: [{ rank, name (first name + last initial), ward, points, badges: count, isMe }] }`. `points` is the sum of point events earned during the current Monday–Sunday week in IST; `User.points` remains the all-time running total. Calls `awardMonthlySavers(previousMonth)` first. Privacy: never return emails.
 
-### Step 1.5 — Client: OCR scanner (`components/dashboard/MeterScanner.tsx`)
+### Step 1.5 — Client: meter-photo OCR (`components/dashboard/MeterScanner.tsx`)
 Flow in a modal/stepper:
 1. **Capture:** `<input type="file" accept="image/*" capture="environment">` + drag-and-drop. Reject > 8 MB or non-images.
 2. **Crop:** `react-image-crop` so the user boxes just the digit window. Show a tip: "Crop tightly around the digits."
-3. **Pre-process (canvas):** scale so height ≥ 160 px, grayscale, contrast stretch, produce 3 variants: *normal*, *thresholded (Otsu)*, *inverted*.
-4. **Recognise:** `createWorker('eng')`, then `worker.setParameters({ tessedit_char_whitelist: '0123456789.', tessedit_pageseg_mode: '7' })` (single line). Run all variants, pick the one with the highest confidence whose digit count is 3–8. Show a live progress bar (use the `logger` callback) and the processed image preview — this is the **"watch it being read live"** demo moment. Create the worker once (ref), `terminate()` on unmount.
-5. **Confirm:** editable numeric input pre-filled with OCR result, confidence chip (green ≥ 80, amber 50–79, red < 50), checkbox **"Last digit is a decimal"** (÷10), date/time picker (default now), checkbox **"New meter / reset"**, and a "Retry with different crop" button. If the user edits the value, send `manuallyCorrected: true`.
-6. **Submit:** `POST /api/readings`; on success show points earned and any new badge with a celebratory (CSS-only) animation.
+3. **Consent and recognize:** show explicit consent that only the cropped image is sent to Google Gemini and is not retained by EnergiaHub. POST the cropped JPEG to `/api/assistant/readings/analyse`; do not store the image. Gemini returns a validated numeric reading, visible digits and confidence.
+4. **Confirm:** editable numeric input pre-filled with OCR result, confidence chip (green ≥ 80, amber 50–79, red < 50), checkbox **"Last digit is a decimal"** (÷10), date/time picker (default now), checkbox **"New meter / reset"**, and a "Retry with different crop" button. If the user edits the value, send `manuallyCorrected: true`.
+5. **Submit:** `POST /api/readings`; on success show points earned and any new badge with a celebratory (CSS-only) animation.
 Also provide a **"Type reading manually"** path that skips OCR entirely.
-Put 3 sample meter images in `client/public/samples/` (generate simple digit-window PNGs with a script or document in README how to add real ones) so the demo works without a physical meter.
 
 ### Step 1.6 — Client: dashboard page (`/dashboard`, wrapped in `AuthGuard`)
-- Header: greeting, points, streak flame (weeks), badge row (with tooltip describing how each is earned).
+- Header: greeting, all-time points, streak flame (weeks), badge row (with tooltip describing how each is earned). A global top-navigation Updates panel shows weekly XP, all-time XP, streak status, recent awards/badges and game reminders.
 - Stat cards: **Units this month**, **Cost so far** (+ projected), **CO₂ this month**, **vs last month** (green ▼ / red ▲ with %).
 - Charts (Recharts): daily consumption `AreaChart` (last 60 days), weekly `BarChart` (12 weeks), and a **"You vs similar homes"** horizontal comparison (hidden if `peers.scope==='none'`, replaced by a friendly "not enough neighbours yet" card).
-- Tip card, **Add meter photo** primary button (opens `MeterScanner`), recent readings table with delete.
+- One **Bills and meter readings** section combines bill-photo/manual monthly-bill entry, meter-photo/manual cumulative reading entry, and the meter-history table. Keep bill units separate from cumulative readings.
 - Empty state for new users with a 3-step "how it works".
 - `/leaderboard` page: scope toggle (My ward / My city), table with rank medals, highlight my row, badge counts.
 
@@ -578,7 +574,7 @@ curl "http://localhost:4000/api/leaderboard?scope=ward" -H "Authorization: Beare
 ```
 **Manual UI checklist:**
 - [ ] Log in as demo user → dashboard shows charts, comparison, badges, points
-- [ ] Upload a sample meter photo → crop → progress bar runs → value pre-filled → confirm → points toast
+- [ ] Consent to meter-photo analysis → crop → Gemini result is pre-filled → confirm → points toast
 - [ ] Edit an OCR value manually → saved with `manuallyCorrected`
 - [ ] Entering a lower value shows the reset prompt; ticking "New meter / reset" accepts it
 - [ ] Brand-new account sees the friendly empty state; after 2 readings charts appear
@@ -590,104 +586,9 @@ Update `PROGRESS.md`, **STOP**, wait for `MODULE 1 APPROVED`.
 
 ---
 
-# PHASE 3 — MODULE 3: COMMUNITY VIRTUAL POWER PLANT (VPP) MAP
+# PHASE 3 — RETIRED
 
-**User story:** Every registered solar installation is a pin on a live map. Weather data drives simulated generation in real time. I see community totals — kWh generated, CO₂ avoided, money saved, homes powered, trees — and can filter by ward or street.
-
-### Step 3.1 — Database
-Migrate as `module3_vpp`:
-```prisma
-model Installation {
-  id          String   @id @default(cuid())
-  ownerId     String
-  owner       User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  name        String                // e.g. "Sharma Residence"
-  lat         Float
-  lng         Float
-  capacityKw  Float
-  efficiency  Float    @default(0.75)     // performance ratio, 0.5–0.95
-  street      String?
-  ward        String?
-  city        String   @default("Bengaluru")
-  installedAt DateTime @default(now())
-  createdAt   DateTime @default(now())
-  @@index([ward]) @@index([lat, lng])
-}
-```
-Add `installations Installation[]` to `User`. Also add: when a user registers an installation, call `awardBadge(userId,'SOLAR_CHAMPION')` (Module 1 service).
-
-### Step 3.2 — Weather service
-`services/weather.ts` — `getWeather(lat, lng)` → `{ cloudPct, tempC, sunrise (epoch s), sunset (epoch s), source: 'OPENWEATHER' | 'MOCK' }`:
-- If `OPENWEATHER_API_KEY` set: `GET https://api.openweathermap.org/data/2.5/weather?lat=..&lon=..&units=metric&appid=KEY` → `clouds.all`, `main.temp`, `sys.sunrise`, `sys.sunset`. 6-second timeout.
-- Cache by `lat.toFixed(1),lng.toFixed(1)` for **10 minutes** (keeps within the free 60 calls/min). On failure serve stale cache, else mock.
-- **Mock mode** (no key or failure): deterministic pseudo-weather — cloudPct from a smooth function of the current hour + day-of-year (e.g. `30 + 25*sin(dayOfYear + hour/5)`), sunrise 06:15 IST, sunset 18:30 IST of today. The UI shows a visible "Simulated weather" chip when `source==='MOCK'`.
-
-### Step 3.3 — Pure VPP maths (`lib/vppCalc.ts`) + tests first
-```
-cloudFactor(cloudPct)  = 1 - 0.75 * (cloudPct/100)^3.4        // Kasten–Czeplak
-dailyKwh(inst, baseSunHours, cloudPct)
-                        = inst.capacityKw * (baseSunHours * cloudFactor) * inst.efficiency
-dayFraction(now, sunrise, sunset) = clamp((now - sunrise)/(sunset - sunrise), 0, 1)   // t
-kwhSoFar   = dailyKwh * (1 - cos(PI * t)) / 2                  // integral of the sine curve
-peakKw     = dailyKwh * PI / (2 * dayLengthHours)
-currentKw  = (t<=0 || t>=1) ? 0 : peakKw * sin(PI * t)
-```
-(This is the slide's formula `capacity × sun-hours × efficiency`, made time-aware.)
-Aggregates: `totalKwhToday`, `currentKwTotal`, `co2AvoidedKg = kwh * GRID_EMISSION_FACTOR`, `moneySavedInr = kwh * DEFAULT_TARIFF`, `homesPowered = totalKwhToday / AVG_HOME_KWH_PER_DAY` (round down), `treesEquivalent = co2AvoidedKg / (CO2_PER_TREE_KG_PER_YEAR/365)` — i.e. "trees' worth of daily absorption"; round to integer.
-Tests: night (t=0 or 1) → currentKw 0 and kwhSoFar 0 or dailyKwh; noon (t=0.5) → `kwhSoFar = dailyKwh/2`; `cloudFactor(0)=1`, `cloudFactor(100)=0.25`; integrating `currentKw` over the day numerically ≈ `dailyKwh` (±1%); aggregates add up.
-
-### Step 3.4 — Installations & VPP API
-- `POST /api/installations` (auth): `{ name, lat, lng, capacityKw (0.5–1000), efficiency? (0.5–0.95), street?, ward? }` (ward defaults to the user's ward). Max 5 per user.
-- `GET /api/installations/mine` (auth); `PATCH /:id` and `DELETE /:id` (owner or ADMIN).
-- `GET /api/vpp/filters` (public): distinct `wards` and `streets` for dropdowns.
-- `GET /api/vpp/live?ward=&street=` (public, rate-limited 60/min): returns
-```json
-{
-  "generatedAt": "...", "weatherSource": "OPENWEATHER|MOCK",
-  "summary": { "installations": 0, "totalCapacityKw": 0, "currentKw": 0, "kwhToday": 0, "projectedKwhToday": 0, "co2AvoidedKg": 0, "moneySavedInr": 0, "homesPowered": 0, "treesEquivalent": 0 },
-  "headline": "Today your community generated 1,240 kWh = planting 61 trees",
-  "installations": [{ "id":"", "name":"", "lat":0, "lng":0, "capacityKw":0, "ward":"", "street":"", "currentKw":0, "kwhToday":0, "outputPct":0 }]
-}
-```
-  Group installations by 0.1° grid to share one weather call. Hide owner identity and exact street for privacy: public output returns `name` only if the owner opted in — simply use `name` as the display label the user chose.
-- `GET /api/vpp/history?days=7` (public) → community kWh per day for the last N days using the same maths with that day's base sun-hours (cheap approximation, constant cloud 40% is acceptable and must be labelled "estimated").
-
-### Step 3.5 — Client: VPP page (`/vpp`)
-- `VppMap.tsx` (dynamic, ssr:false): OSM tiles, `CircleMarker` per installation — **radius scaled by capacity**, **color by `outputPct`** (grey = off/night, amber → green scale), popup with name, capacity, current kW, kWh today. Fit bounds to markers. Legend component.
-- Top: headline banner (the slide's sentence), `StatCard`s for **Generating now (kW)**, **Generated today (kWh)**, **CO₂ avoided**, **Money saved**, **Homes powered**, **Trees**, plus a weather-source chip.
-- Filters: ward and street `Select`s (from `/vpp/filters`); changing them refetches and re-fits the map.
-- Auto-refresh every 60 s (pause when the tab is hidden), manual refresh button, "Last updated" time.
-- 7-day community generation `BarChart` (labelled "estimated").
-- **Register my installation** panel (auth): name, capacity, efficiency slider, street/ward, and a small map picker (click to place). Two shortcuts: **"Use my last solar assessment"** (prefills lat/lng/capacity from Module 2's latest saved assessment) and "Use my current location". "My installations" list with edit/delete.
-- Empty state if no installations in the filter.
-
-### Step 3.6 — Seed demo installations (extend `prisma/seed.ts`)
-Create ~35 installations around Bengaluru (spread over the same 3 wards, realistic street names, capacities 1–25 kW, a few clustered apartment complexes of 8–10 pins), owned by seeded users. Idempotent.
-
-### 🛑 GATE 3 — MODULE 3 APPROVAL
-**Automated:**
-```
-cd server && npm run lint && npx tsc --noEmit && npm test    # vppCalc tests + API tests; Module 1 & 2 tests still green
-cd client && npm run lint && npm run build
-```
-API tests: register installation (validation, max 5, ownership), `/vpp/live` with mocked weather (night = 0 kW, midday > 0), filters narrow results, no emails/owner IDs in public output.
-
-**Manual tests to print:**
-```
-curl "http://localhost:4000/api/vpp/live"
-curl "http://localhost:4000/api/vpp/live?ward=Ward%2012"
-curl "http://localhost:4000/api/vpp/filters"
-```
-**Manual UI checklist:**
-- [ ] Map shows ~35 pins; sizes and colors differ; popups work
-- [ ] Headline and stat cards update after 60 s or on manual refresh
-- [ ] Ward and street filters narrow the map and totals consistently
-- [ ] With no API key, the "Simulated weather" chip is visible; with a key, it says OpenWeather
-- [ ] Register an installation (including via "Use my last solar assessment") → new pin appears → totals increase
-- [ ] Edit and delete my installation work; another user cannot delete mine
-- [ ] Works at 375px; no console errors; hard refresh doesn't crash
-
-Update `PROGRESS.md`, **STOP**, wait for `MODULE 3 APPROVED`.
+The community map module was removed at the user's request. Do not recreate its page, APIs, installation registry, weather integration, seed data, or learning references. The historical database migration is retained; a later migration removes its table and related passport badges from existing databases.
 
 ---
 
@@ -723,7 +624,7 @@ Project summary, prerequisites (Node 20), quick start (copy env files → `npm i
 - **Wrong roof area** → GeoJSON uses `[lng, lat]`, ring must be closed.
 - **CORS error** → `CLIENT_ORIGIN` must exactly match the browser origin.
 - **Prisma database error** → verify `DATABASE_URL` is a valid SQLite file URL (for example `file:./dev.db`).
-- **Tesseract returns garbage** → crop tighter, try the threshold/inverted variants, tick "last digit is decimal" correctly, or type manually.
+- **Gemini cannot read a meter photo** → crop tightly around visible digits, check that the photo is clear, or type the value manually.
 - **Nominatim 403/429** → missing `User-Agent` or too many requests; the server cache + 1 req/s limiter must be active.
 - **NASA POWER slow** → timeout then fallback; cache is keyed to 0.1°.
 

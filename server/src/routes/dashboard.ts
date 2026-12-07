@@ -3,7 +3,7 @@ import { co2Kg, buildDailySeries, buildIntervals, monthCompare, weeklySeries } f
 import { slabCost } from '../lib/tariff';
 import { prisma } from '../lib/prisma';
 import { requireAuth } from '../middleware/auth';
-import { weeklyStreak } from '../services/gamification';
+import { currentIstWeekRange, weeklyStreak } from '../services/gamification';
 
 const router = Router();
 
@@ -66,9 +66,10 @@ async function peerSummary(user: { id: string; ward: string | null; city: string
 router.get('/summary', requireAuth, async (req, res, next) => {
   try {
     const now = new Date();
+    const currentWeek = currentIstWeekRange(now);
     const user = await prisma.user.findUniqueOrThrow({
       where: { id: req.auth!.id },
-      select: { id: true, city: true, ward: true, householdSize: true, points: true },
+      select: { id: true, name: true, city: true, ward: true, householdSize: true, points: true },
     });
     const readings = await prisma.meterReading.findMany({
       where: { userId: user.id },
@@ -100,12 +101,35 @@ router.get('/summary', requireAuth, async (req, res, next) => {
       thisMonthData.avgPerDay > 0 && peers.avgPerDay > 0
         ? ((thisMonthData.avgPerDay - peers.avgPerDay) / peers.avgPerDay) * 100
         : 0;
-    const [badges, wardAhead, cityAhead, streakWeeks] = await Promise.all([
+    const cityUsers = await prisma.user.findMany({
+      where: { city: user.city },
+      select: { id: true, name: true, ward: true },
+    });
+    const [badges, streakWeeks, pointEvents, weeklyPointTotals] = await Promise.all([
       prisma.badge.findMany({ where: { userId: user.id }, orderBy: { awardedAt: 'desc' } }),
-      prisma.user.count({ where: { ward: user.ward ?? undefined, points: { gt: user.points } } }),
-      prisma.user.count({ where: { city: user.city, points: { gt: user.points } } }),
       weeklyStreak(prisma, user.id, now),
+      prisma.pointEvent.findMany({
+        where: { userId: user.id },
+        orderBy: { createdAt: 'desc' },
+        take: 8,
+        select: { id: true, type: true, points: true, createdAt: true },
+      }),
+      prisma.pointEvent.groupBy({
+        by: ['userId'],
+        where: {
+          userId: { in: cityUsers.map((candidate) => candidate.id) },
+          createdAt: { gte: currentWeek.start, lt: currentWeek.end },
+        },
+        _sum: { points: true },
+      }),
     ]);
+    const weeklyPointsByUser = new Map(weeklyPointTotals.map((row) => [row.userId, row._sum.points ?? 0]));
+    const weeklyRank = (members: typeof cityUsers) => members
+      .map((member) => ({ ...member, points: weeklyPointsByUser.get(member.id) ?? 0 }))
+      .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name))
+      .findIndex((member) => member.id === user.id) + 1;
+    const wardUsers = user.ward ? cityUsers.filter((member) => member.ward === user.ward) : cityUsers;
+    const hasReadingThisWeek = readings.some((reading) => reading.readAt >= currentWeek.start && reading.readAt < currentWeek.end);
     const hasData = readings.length > 1;
     let tip = 'Add your first meter reading to start tracking your energy.';
     if (hasData && peers.scope !== 'none' && differencePct > 0) {
@@ -132,11 +156,58 @@ router.get('/summary', requireAuth, async (req, res, next) => {
         weeklySeries: hasData ? weeklySeries(daily, 12, now) : [],
         gamification: {
           points: user.points,
+          weeklyPoints: weeklyPointsByUser.get(user.id) ?? 0,
           streakWeeks,
-          rank: { ward: wardAhead + 1, city: cityAhead + 1 },
+          hasReadingThisWeek,
+          rank: { ward: weeklyRank(wardUsers), city: weeklyRank(cityUsers) },
           badges: badges.map((badge) => ({ code: badge.code, period: badge.period, awardedAt: badge.awardedAt })),
+          recentAwards: pointEvents,
         },
         tip,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/notifications', requireAuth, async (req, res, next) => {
+  try {
+    const now = new Date();
+    const currentWeek = currentIstWeekRange(now);
+    const [user, weeklyPoints, streakWeeks, hasReadingThisWeek, recentAwards, badges] = await Promise.all([
+      prisma.user.findUniqueOrThrow({ where: { id: req.auth!.id }, select: { points: true } }),
+      prisma.pointEvent.aggregate({
+        where: { userId: req.auth!.id, createdAt: { gte: currentWeek.start, lt: currentWeek.end } },
+        _sum: { points: true },
+      }),
+      weeklyStreak(prisma, req.auth!.id, now),
+      prisma.meterReading.findFirst({
+        where: { userId: req.auth!.id, readAt: { gte: currentWeek.start, lt: currentWeek.end } },
+        select: { id: true },
+      }),
+      prisma.pointEvent.findMany({
+        where: { userId: req.auth!.id },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: { id: true, type: true, points: true, createdAt: true },
+      }),
+      prisma.badge.findMany({
+        where: { userId: req.auth!.id },
+        orderBy: { awardedAt: 'desc' },
+        take: 5,
+        select: { code: true, awardedAt: true },
+      }),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        pointsTotal: user.points,
+        weeklyPoints: weeklyPoints._sum.points ?? 0,
+        streakWeeks,
+        hasReadingThisWeek: Boolean(hasReadingThisWeek),
+        recentAwards,
+        recentBadges: badges,
       },
     });
   } catch (error) {

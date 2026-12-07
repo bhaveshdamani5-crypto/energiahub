@@ -2,9 +2,9 @@ import Link from 'next/link';
 import { Card } from '@/components/ui/Card';
 
 const pillars = [
-  { title: 'SEE', icon: '👁', text: 'See your energy use, costs and CO₂ in simple visuals.', status: 'Personal dashboard — available after login' },
-  { title: 'ACT', icon: '☀', text: 'Explore your rooftop solar potential, estimated savings and payback.', status: 'Solar calculator — available now' },
-  { title: 'TOGETHER', icon: '🤝', text: 'Individual actions combine into community power on one live map.', status: 'VPP map — coming soon' },
+  { title: 'SEE', icon: '👁', text: 'See energy use, report outages and learn through multilingual quizzes.', status: 'Dashboard · Outage Map · Learn', href: '/dashboard', action: 'Explore your dashboard' },
+  { title: 'ACT', icon: '☀', text: 'Estimate PM Surya Ghar assistance and compare community installer listings.', status: 'PM Surya Ghar · Marketplace', href: '/solar', action: 'Check solar scheme support' },
+  { title: 'TOGETHER', icon: '🤝', text: 'Compare installer offers and explore group-buy options with your neighbours.', status: 'Installer Marketplace', href: '/marketplace', action: 'Explore group buys' },
 ];
 
 export default function Home() {
@@ -41,6 +41,7 @@ export default function Home() {
             <h2 className="mt-2 text-xl font-bold">{p.title}</h2>
             <p className="mt-1 text-slate-600">{p.text}</p>
             <p className="mt-3 text-xs font-medium text-slate-400">{p.status}</p>
+            <Link href={p.href} className="mt-4 inline-flex text-sm font-bold text-emerald-700 hover:text-emerald-800">{p.action} →</Link>
           </Card>
         ))}
       </section>

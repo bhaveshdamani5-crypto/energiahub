@@ -121,10 +121,10 @@ export function RoofMap({
         </div>
       </div>
       <div className="relative">
-        <MapContainer center={BENGALURU} zoom={13} scrollWheelZoom className="h-[360px] w-full sm:h-[440px]">
+        <MapContainer center={BENGALURU} zoom={13} maxZoom={21} scrollWheelZoom className="h-[360px] w-full sm:h-[440px]">
           {satellite
             ? <TileLayer attribution="Tiles © Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" maxNativeZoom={19} maxZoom={21} />
-            : <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maxZoom={19} />}
+            : <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" maxNativeZoom={19} maxZoom={21} />}
           <MapController pin={pin} focusToken={focusToken} />
           <MapClicks mode={mode} finished={finished} onPinChange={onPinChange} onVerticesChange={onVerticesChange} vertices={vertices} />
           {pin && (

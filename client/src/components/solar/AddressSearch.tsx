@@ -1,6 +1,6 @@
 'use client';
 
-import { KeyboardEvent, useEffect, useId, useState } from 'react';
+import { KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { api, errorMessage } from '@/lib/api';
@@ -14,9 +14,29 @@ interface SearchResult {
 interface Props {
   onChoose: (result: SearchResult) => void;
   onCurrentLocation: (lat: number, lng: number) => void;
+  label?: string;
+  placeholder?: string;
+  hint?: string;
+  searchContext?: 'BENGALURU';
 }
 
-export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
+function coordinatesFromQuery(query: string): SearchResult | null {
+  const match = query.trim().match(/^([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) return null;
+  return { displayName: `${lat}, ${lng}`, lat, lng };
+}
+
+export function AddressSearch({
+  onChoose,
+  onCurrentLocation,
+  label = 'Find your home',
+  placeholder = 'Search an address or neighbourhood',
+  hint,
+  searchContext,
+}: Props) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -25,30 +45,43 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
   const [searchedQuery, setSearchedQuery] = useState('');
   const [locationLoading, setLocationLoading] = useState(false);
   const listId = `address-options-${useId().replace(/:/g, '')}`;
+  const selectedQuery = useRef('');
+  const inputHint = searchContext === 'BENGALURU'
+    ? `${hint ?? 'Search Bengaluru areas, streets, and landmarks.'} Results prioritize Bengaluru; include another city or country to search elsewhere.`
+    : hint ?? 'Enter a street, area, city and country, then choose the matching result.';
 
   useEffect(() => {
     const trimmed = query.trim();
-    const isCoordinates = /^[-+]?\d{1,2}(?:\.\d+)?\s*,\s*[-+]?\d{1,3}(?:\.\d+)?$/.test(trimmed);
+    const isCoordinates = coordinatesFromQuery(trimmed) !== null;
+    if (trimmed === selectedQuery.current) {
+      selectedQuery.current = '';
+      return;
+    }
+    selectedQuery.current = '';
+    setResults([]);
+    setActiveIndex(-1);
+    setError('');
+    setSearchedQuery('');
+    setLoading(false);
     if (trimmed.length < 3 || isCoordinates) {
-      setResults([]);
-      setError('');
-      setLoading(false);
       return;
     }
 
     let active = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoading(true);
-      setError('');
       try {
-        const found = await api<SearchResult[]>(`/geo/search?q=${encodeURIComponent(trimmed)}`);
+        const params = new URLSearchParams({ q: trimmed });
+        if (searchContext === 'BENGALURU') params.set('near', 'bengaluru');
+        const found = await api<SearchResult[]>(`/geo/search?${params}`, { signal: controller.signal });
         if (active) {
           setResults(found);
           setSearchedQuery(trimmed);
           setActiveIndex(-1);
         }
       } catch (reason) {
-        if (active) {
+        if (active && !controller.signal.aborted) {
           setResults([]);
           setSearchedQuery(trimmed);
           setError(`${errorMessage(reason, 'Address search is temporarily unavailable.')} Check your internet connection, add the city and country, or place the pin on the map.`);
@@ -61,10 +94,12 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
     return () => {
       active = false;
       window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [query]);
+  }, [query, searchContext]);
 
   function choose(result: SearchResult) {
+    selectedQuery.current = result.displayName;
     setQuery(result.displayName);
     setResults([]);
     onChoose(result);
@@ -77,9 +112,18 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
     } else if (event.key === 'ArrowUp' && results.length) {
       event.preventDefault();
       setActiveIndex((index) => (index <= 0 ? results.length - 1 : index - 1));
-    } else if (event.key === 'Enter' && activeIndex >= 0) {
+    } else if (event.key === 'Enter' && coordinatesFromQuery(query)) {
       event.preventDefault();
-      choose(results[activeIndex]);
+      const location = coordinatesFromQuery(query);
+      if (location) {
+        selectedQuery.current = location.displayName;
+        setQuery(location.displayName);
+        setResults([]);
+        onChoose(location);
+      }
+    } else if (event.key === 'Enter' && results.length) {
+      event.preventDefault();
+      choose(results[activeIndex >= 0 ? activeIndex : 0]);
     } else if (event.key === 'Escape') {
       setResults([]);
       setActiveIndex(-1);
@@ -96,7 +140,9 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         setLocationLoading(false);
-        setQuery(`${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`);
+        const coordinates = `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`;
+        selectedQuery.current = coordinates;
+        setQuery(coordinates);
         setResults([]);
         onCurrentLocation(coords.latitude, coords.longitude);
       },
@@ -115,8 +161,8 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1">
           <Input
-            label="Find your home"
-            placeholder="Search an address or neighbourhood"
+            label={label}
+            placeholder={placeholder}
             autoComplete="street-address"
             role="combobox"
             aria-autocomplete="list"
@@ -126,15 +172,16 @@ export function AddressSearch({ onChoose, onCurrentLocation }: Props) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onKeyDown}
-            hint={loading ? 'Searching addresses…' : 'Enter a street, area, city and country, then choose the matching result.'}
+            hint={loading ? 'Searching addresses…' : inputHint}
           />
         </div>
+        {coordinatesFromQuery(query) && query !== selectedQuery.current && <p role="status" className="mt-2 text-sm text-slate-600">Press Enter to use these coordinates as the map location.</p>}
         <Button type="button" variant="secondary" loading={locationLoading} onClick={useCurrentLocation}>
           Use my location
         </Button>
       </div>
       {results.length > 0 && (
-        <ul id={listId} role="listbox" aria-label="Address search results" className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+        <ul id={listId} role="listbox" aria-label="Address search results" className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
           {results.map((result, index) => (
             <li key={`${result.lat},${result.lng}`} id={`${listId}-${index}`} role="option" aria-selected={index === activeIndex}>
               <button

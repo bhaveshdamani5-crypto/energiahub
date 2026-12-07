@@ -29,6 +29,7 @@ interface EstimateInput {
   monthlyConsumptionKwh?: number;
   tariffInrPerKwh?: number;
   costPerKwInr?: number;
+  stateCategory?: 'GENERAL' | 'SPECIAL';
 }
 
 interface ProjectionRow {
@@ -53,6 +54,7 @@ interface Estimate {
     projectionYears: number;
     tariffInrPerKwh: number;
     costPerKwInr: number;
+    stateCategory: 'GENERAL' | 'SPECIAL';
     subsidyEnabled: boolean;
     subsidyFirst2KwInrPerKw: number;
     subsidy3rdKwInr: number;
@@ -77,6 +79,14 @@ interface Estimate {
     warnings: string[];
     projection: ProjectionRow[];
   };
+}
+
+interface GeminiEstimate {
+  recommendedCapacityKw: number;
+  monthlyGenerationKwh: number;
+  monthlySavingsInr: number;
+  netCostInr: number;
+  paybackYears: number | null;
 }
 
 interface Props {
@@ -104,6 +114,10 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [estimateSignature, setEstimateSignature] = useState('');
   const [loading, setLoading] = useState(false);
+  const [geminiEstimate, setGeminiEstimate] = useState<GeminiEstimate | null>(null);
+  const [geminiConsent, setGeminiConsent] = useState(false);
+  const [geminiLoading, setGeminiLoading] = useState(false);
+  const [geminiError, setGeminiError] = useState('');
   const [error, setError] = useState('');
   const [label, setLabel] = useState('');
   const [saving, setSaving] = useState(false);
@@ -123,6 +137,8 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
     if (!inputs || !canCalculate) return;
     setLoading(true);
     setError('');
+    setGeminiEstimate(null);
+    setGeminiError('');
     setSavedMessage('');
     setSavedError('');
     try {
@@ -201,19 +217,74 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
     }
   }
 
+  function askUrjaAboutEstimate() {
+    if (!estimate || isStale) return;
+    const message = [
+      'Explain my current PM Surya Ghar rooftop solar estimate using only these calculator outputs; do not invent additional figures or promise savings.',
+      `Roof area: ${formatNumber(estimate.inputs.roofAreaM2)} m².`,
+      `Recommended capacity: ${formatNumber(estimate.result.recommendedCapacityKw)} kW.`,
+      `Estimated system cost before central financial assistance: ${formatInr(estimate.result.grossCostInr)}; estimated PM Surya Ghar CFA: ${formatInr(estimate.result.subsidyInr)}; estimated amount after CFA: ${formatInr(estimate.result.netCostInr)}.`,
+      `Estimated generation: ${formatNumber(estimate.result.monthlyGenerationKwh)} kWh/month; estimated savings: ${formatInr(estimate.result.monthlySavingsInr)}/month; simple estimated payback: ${estimate.result.paybackYears === null ? 'not available' : `${formatNumber(estimate.result.paybackYears)} years`}.`,
+      `Peak sun-hours assumption: ${formatNumber(estimate.peakSunHours)} per day. Explain key uncertainties and what I should verify locally.`,
+    ].join(' ');
+    window.dispatchEvent(new CustomEvent('urja:compose', { detail: { message } }));
+  }
+
+  async function tryGeminiEstimate() {
+    if (!estimate || isStale || !geminiConsent) return;
+    setGeminiLoading(true);
+    setGeminiError('');
+    setGeminiEstimate(null);
+    try {
+      const result = await api<GeminiEstimate>('/solar/gemini-estimate', {
+        method: 'POST',
+        json: {
+          consent: true,
+          roofAreaM2: estimate.inputs.roofAreaM2,
+          peakSunHours: estimate.peakSunHours,
+          monthlyConsumptionKwh: estimate.inputs.monthlyConsumptionKwh,
+          tariffInrPerKwh: estimate.assumptions.tariffInrPerKwh,
+          costPerKwInr: estimate.assumptions.costPerKwInr,
+          stateCategory: estimate.assumptions.stateCategory,
+          areaPerKwM2: estimate.assumptions.areaPerKwM2,
+          usableRoofFraction: estimate.assumptions.usableRoofFraction,
+          performanceRatio: estimate.assumptions.performanceRatio,
+          daysPerMonth: estimate.assumptions.daysPerMonth,
+          subsidyEnabled: estimate.assumptions.subsidyEnabled,
+          subsidyFirst2KwInrPerKw: estimate.assumptions.subsidyFirst2KwInrPerKw,
+          subsidy3rdKwInr: estimate.assumptions.subsidy3rdKwInr,
+          subsidyMaxInr: estimate.assumptions.subsidyMaxInr,
+        },
+      });
+      setGeminiEstimate(result);
+    } catch (reason) {
+      setGeminiError(errorMessage(reason, 'Could not get a Gemini estimate. Your standard calculator result is still available.'));
+    } finally {
+      setGeminiLoading(false);
+    }
+  }
+
   const projection = estimate?.result.projection ?? [];
   const breakEvenYear = projection.find((row) => row.netPositionInr >= 0)?.year;
+  const marketplaceQuery = estimate ? new URLSearchParams({
+    capacityKw: estimate.result.recommendedCapacityKw.toFixed(2),
+    estimatedCostInr: Math.round(estimate.result.netCostInr).toString(),
+    grossCostInr: Math.round(estimate.result.grossCostInr).toString(),
+    centralAssistanceInr: Math.round(estimate.result.subsidyInr).toString(),
+    monthlySavingsInr: Math.round(estimate.result.monthlySavingsInr).toString(),
+    ...(/bengaluru|bangalore/i.test(address) ? { city: 'Bengaluru' } : {}),
+  }).toString() : '';
 
   return (
     <div className="space-y-5">
       <Card className="print:hidden">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">Ready to explore your solar potential?</h2>
-            <p className="mt-1 text-sm text-slate-600">Estimate output and costs using your location, roof area and energy use.</p>
+            <h2 className="text-lg font-bold text-slate-900">Estimate your PM Surya Ghar system</h2>
+            <p className="mt-1 text-sm text-slate-600">System size is based on your roof and monthly bill units; scheme assistance is shown separately from the editable system cost.</p>
           </div>
           <button type="button" onClick={() => void calculate()} disabled={!canCalculate || loading} className="inline-flex min-h-11 items-center justify-center rounded-xl bg-emerald-700 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
-            {loading ? 'Calculating…' : 'Calculate solar potential'}
+            {loading ? 'Calculating…' : 'Calculate scheme estimate'}
           </button>
         </div>
         {validationMessage && <p className="mt-3 text-sm text-amber-800">{validationMessage}</p>}
@@ -231,7 +302,8 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
           {isStale && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">You changed your inputs. Recalculate to update these results before saving.</p>}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <Stat label="Recommended capacity" value={`${formatNumber(estimate.result.recommendedCapacityKw)} kW`} detail={`Maximum for this roof: ${formatNumber(estimate.result.maxCapacityKw)} kW`} />
-            <Stat label="Installation cost" value={formatInr(estimate.result.netCostInr)} detail={`${formatInr(estimate.result.grossCostInr)} estimated cost − ${formatInr(estimate.result.subsidyInr)} illustrative subsidy`} />
+            <Stat label="Estimated cost after CFA" value={formatInr(estimate.result.netCostInr)} detail={`${formatInr(estimate.result.grossCostInr)} estimated system cost − ${formatInr(estimate.result.subsidyInr)} PM Surya Ghar CFA`} />
+            <Stat label="Estimated central assistance" value={formatInr(estimate.result.subsidyInr)} detail={`${estimate.assumptions.stateCategory === 'SPECIAL' ? 'Special-category' : 'General'} state/UT rate; subject to eligibility and approval`} />
             <Stat label="Monthly savings" value={formatInr(estimate.result.monthlySavingsInr)} detail={`${formatNumber(estimate.result.monthlyGenerationKwh)} kWh estimated generation`} />
             <Stat label="Payback period" value={estimate.result.paybackYears === null ? '—' : `${formatNumber(estimate.result.paybackYears)} years`} detail="Simple estimate; actual savings and payback vary." />
             <Stat label="Monthly generation" value={`${formatNumber(estimate.result.monthlyGenerationKwh)} kWh`} detail={`${formatNumber(estimate.result.dailyGenerationKwh)} kWh estimated per day`} />
@@ -239,8 +311,55 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
           </div>
 
           {estimate.result.warnings.map((warning) => (
-            <p key={warning} className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900" role="status">⚠ {warning}. Try a larger roof area or enter your monthly consumption.</p>
+            <p key={warning} className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900" role="status">⚠ {warning}. Check the roof area and monthly electricity use you entered.</p>
           ))}
+
+          <Card className="flex flex-wrap items-center justify-between gap-3 border-emerald-100 bg-emerald-50/60 print:hidden">
+            <div><h3 className="font-bold text-slate-900">Want Urja to explain this estimate?</h3><p className="mt-1 text-sm text-slate-600">Urja can walk through the roof area, costs, savings, and assumptions shown here.</p></div>
+            <button type="button" onClick={askUrjaAboutEstimate} disabled={isStale} className="rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50">Ask Urja about these results</button>
+          </Card>
+
+          {!isStale && <Card className="space-y-4 border-violet-100 bg-violet-50/50 print:hidden">
+            <div>
+              <h3 className="font-bold text-slate-900">Try an experimental Gemini calculation</h3>
+              <p className="mt-1 text-sm text-slate-600">Gemini will independently calculate a second estimate using the same numeric roof and energy assumptions. The normal calculator result remains unchanged.</p>
+            </div>
+            <label className="flex items-start gap-2 text-sm leading-5 text-slate-700">
+              <input type="checkbox" checked={geminiConsent} onChange={(event) => setGeminiConsent(event.target.checked)} className="mt-1 accent-violet-700" />
+              <span>I agree to send the roof area and numeric solar assumptions to Google Gemini. No address, coordinates, or images are sent. Gemini can be inaccurate; this is only a test estimate.</span>
+            </label>
+            <button type="button" onClick={() => void tryGeminiEstimate()} disabled={!geminiConsent || geminiLoading} className="rounded-xl bg-violet-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50">
+              {geminiLoading ? 'Asking Gemini…' : 'Get Gemini estimate'}
+            </button>
+            {geminiError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{geminiError}</p>}
+          </Card>}
+
+          {geminiEstimate && !isStale && <Card className="space-y-3">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-violet-700">Experimental AI output</p>
+              <h3 className="mt-1 text-lg font-black text-slate-950">Gemini vs EnergiaHub calculator</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-sm">
+                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <tr><th className="px-3 py-2">Metric</th><th className="px-3 py-2">Calculator</th><th className="px-3 py-2">Gemini</th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  <tr><th className="px-3 py-2 font-semibold">Recommended capacity</th><td className="px-3 py-2">{formatNumber(estimate.result.recommendedCapacityKw)} kW</td><td className="px-3 py-2">{formatNumber(geminiEstimate.recommendedCapacityKw)} kW</td></tr>
+                  <tr><th className="px-3 py-2 font-semibold">Monthly generation</th><td className="px-3 py-2">{formatNumber(estimate.result.monthlyGenerationKwh)} kWh</td><td className="px-3 py-2">{formatNumber(geminiEstimate.monthlyGenerationKwh)} kWh</td></tr>
+                  <tr><th className="px-3 py-2 font-semibold">Monthly savings</th><td className="px-3 py-2">{formatInr(estimate.result.monthlySavingsInr)}</td><td className="px-3 py-2">{formatInr(geminiEstimate.monthlySavingsInr)}</td></tr>
+                  <tr><th className="px-3 py-2 font-semibold">Net installation cost</th><td className="px-3 py-2">{formatInr(estimate.result.netCostInr)}</td><td className="px-3 py-2">{formatInr(geminiEstimate.netCostInr)}</td></tr>
+                  <tr><th className="px-3 py-2 font-semibold">Simple payback</th><td className="px-3 py-2">{estimate.result.paybackYears === null ? '—' : `${formatNumber(estimate.result.paybackYears)} years`}</td><td className="px-3 py-2">{geminiEstimate.paybackYears === null ? '—' : `${formatNumber(geminiEstimate.paybackYears)} years`}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs leading-5 text-slate-600">Gemini’s figures are experimental and may be incorrect. Use the formula-based scheme calculator for planning; neither result is a contractor quote or guarantee.</p>
+          </Card>}
+
+          {!isStale && <Card className="flex flex-wrap items-center justify-between gap-3 border-sky-100 bg-sky-50/60 print:hidden">
+            <div><h3 className="font-bold text-slate-900">Compare this scheme plan with installer listings</h3><p className="mt-1 text-sm text-slate-600">Take your consumption-sized system and estimated amount after CFA to the Marketplace to review indicative price ranges.</p></div>
+            <Link href={`/marketplace?${marketplaceQuery}`} className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800">Compare installer prices</Link>
+          </Card>}
 
           <Card>
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -295,10 +414,10 @@ export function SolarResults({ inputs, polygon, address, canCalculate, validatio
                 <p>Panel density: <strong>{formatNumber(estimate.assumptions.areaPerKwM2)} m² per kW</strong> of gross roof.</p>
                 <p>Estimated installed cost: <strong>{formatInr(estimate.assumptions.costPerKwInr)} per kW</strong>.</p>
                 <p>Tariff: <strong>{formatInr(estimate.assumptions.tariffInrPerKwh)} per kWh</strong>; held constant in this estimate.</p>
-                <p>Subsidy: <strong>{estimate.assumptions.subsidyEnabled ? `${formatInr(estimate.assumptions.subsidyFirst2KwInrPerKw)}/kW on the first 2 kW, ${formatInr(estimate.assumptions.subsidy3rdKwInr)} on the 3rd kW, capped at ${formatInr(estimate.assumptions.subsidyMaxInr)}` : 'disabled'}</strong>. Indicative model; verify current eligibility and scheme rates.</p>
+                <p>PM Surya Ghar CFA: <strong>{estimate.assumptions.subsidyEnabled ? `${formatInr(estimate.assumptions.subsidyFirst2KwInrPerKw)}/kW on the first 2 kW, ${formatInr(estimate.assumptions.subsidy3rdKwInr)} on the 3rd kW, capped at ${formatInr(estimate.assumptions.subsidyMaxInr)} (${estimate.assumptions.stateCategory === 'SPECIAL' ? 'special-category' : 'general'} rate)` : 'disabled'}</strong>. The estimate is subject to scheme eligibility, DISCOM/vendor process, and official approval.</p>
                 <p>Emissions: <strong>{formatNumber(estimate.assumptions.gridEmissionFactorKgPerKwh)} kg CO₂/kWh</strong>; one tree-year is estimated as {formatNumber(estimate.assumptions.co2PerTreeKgPerYear)} kg CO₂.</p>
                 <p>Projection: <strong>{estimate.assumptions.projectionYears} years</strong> with {formatNumber(estimate.assumptions.degradationPerYear * 100)}% annual degradation and {estimate.assumptions.daysPerMonth}-day average months.</p>
-                <p className="sm:col-span-2 text-xs leading-relaxed text-slate-500">Planning estimate only, not a quotation or engineering assessment. Savings exclude financing, maintenance, taxes and export compensation. Subsidy rates, tariffs, roof shading and actual solar output should be confirmed with a qualified local installer and current government guidance.</p>
+                <p className="sm:col-span-2 text-xs leading-relaxed text-slate-500">Planning estimate only, not an approved subsidy, quotation, or engineering assessment. The ₹50,000/kW starting system-cost assumption is editable; vendor prices vary. Savings exclude financing, maintenance, taxes and export compensation. Confirm current eligibility, CFA rates, tariffs, roof shading, and actual solar output with the official portal, DISCOM, and a qualified local installer.</p>
               </div>
             </details>
           </Card>

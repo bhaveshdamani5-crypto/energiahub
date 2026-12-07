@@ -4,6 +4,15 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const cache = new Map<string, { value: unknown; expiresAt: number }>();
 let requestQueue = Promise.resolve();
 let lastRequestAt = 0;
+const BENGALURU_CENTER = { lat: 12.9716, lng: 77.5946 };
+const BENGALURU_BOUNDS = {
+  minLat: 12.55,
+  maxLat: 13.3,
+  minLng: 77.15,
+  maxLng: 78.1,
+};
+
+export type AddressSearchContext = 'BENGALURU';
 
 interface NominatimResult {
   display_name: string;
@@ -83,16 +92,37 @@ function googleAddressComponents(result: GoogleGeocodeResult, type: string): str
   return result.address_components?.find((component) => component.types.includes(type))?.long_name;
 }
 
-async function photonSearch(query: string): Promise<GeoResult[]> {
+function prioritizeBengaluru(results: GeoResult[], context?: AddressSearchContext): GeoResult[] {
+  if (context !== 'BENGALURU') return results;
+  return results
+    .map((result, index) => ({
+      result,
+      index,
+      insideBengaluru:
+        result.lat >= BENGALURU_BOUNDS.minLat
+        && result.lat <= BENGALURU_BOUNDS.maxLat
+        && result.lng >= BENGALURU_BOUNDS.minLng
+        && result.lng <= BENGALURU_BOUNDS.maxLng,
+    }))
+    .sort((left, right) => Number(right.insideBengaluru) - Number(left.insideBengaluru) || left.index - right.index)
+    .map(({ result }) => result);
+}
+
+async function photonSearch(query: string, context?: AddressSearchContext): Promise<GeoResult[]> {
   const url = new URL('https://photon.komoot.io/api/');
-  url.search = new URLSearchParams({ q: query.trim(), limit: '5', lang: 'en' }).toString();
+  const params = new URLSearchParams({ q: query.trim(), limit: '10', lang: 'en' });
+  if (context === 'BENGALURU') {
+    params.set('lat', String(BENGALURU_CENTER.lat));
+    params.set('lon', String(BENGALURU_CENTER.lng));
+  }
+  url.search = params.toString();
   const response = await fetch(url, {
     headers: { 'User-Agent': env.NOMINATIM_USER_AGENT, Accept: 'application/json' },
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error(`Photon geocoding responded with HTTP ${response.status}`);
   const result = await response.json() as PhotonResult;
-  return (result.features ?? []).flatMap((feature) => {
+  const mapped = (result.features ?? []).flatMap((feature) => {
     const coordinates = feature.geometry?.coordinates;
     if (!coordinates || !Number.isFinite(coordinates[0]) || !Number.isFinite(coordinates[1])) return [];
     const properties = feature.properties ?? {};
@@ -106,6 +136,7 @@ async function photonSearch(query: string): Promise<GeoResult[]> {
     ].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index).join(', ');
     return [{ displayName, lng: coordinates[0], lat: coordinates[1] }];
   });
+  return prioritizeBengaluru(mapped, context);
 }
 
 function getCached<T>(key: string): T | undefined {
@@ -122,8 +153,8 @@ function setCached(key: string, value: unknown) {
   cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
-export async function searchAddresses(query: string): Promise<GeoResult[]> {
-  const key = `search:${query.trim().toLocaleLowerCase()}`;
+export async function searchAddresses(query: string, context?: AddressSearchContext): Promise<GeoResult[]> {
+  const key = `search:${context ?? 'global'}:${query.trim().toLocaleLowerCase()}`;
   const cached = getCached<GeoResult[]>(key);
   if (cached) return cached;
 
@@ -131,13 +162,20 @@ export async function searchAddresses(query: string): Promise<GeoResult[]> {
     try {
       const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
       url.search = new URLSearchParams({ address: query.trim(), language: 'en' }).toString();
+      if (context === 'BENGALURU') {
+        url.searchParams.set('region', 'in');
+        url.searchParams.set(
+          'bounds',
+          `${BENGALURU_BOUNDS.minLat},${BENGALURU_BOUNDS.minLng}|${BENGALURU_BOUNDS.maxLat},${BENGALURU_BOUNDS.maxLng}`,
+        );
+      }
       const results = await googleGeocode(url);
       if (results.length) {
-        const mapped = results.map((item) => ({
+        const mapped = prioritizeBengaluru(results.map((item) => ({
           displayName: item.formatted_address,
           lat: item.geometry.location.lat,
           lng: item.geometry.location.lng,
-        }));
+        })), context);
         setCached(key, mapped);
         return mapped;
       }
@@ -147,18 +185,26 @@ export async function searchAddresses(query: string): Promise<GeoResult[]> {
   }
 
   const url = new URL('https://nominatim.openstreetmap.org/search');
-  url.search = new URLSearchParams({
+  const params = new URLSearchParams({
     format: 'jsonv2',
-    limit: '5',
+    limit: '10',
     q: query.trim(),
-  }).toString();
+  });
+  if (context === 'BENGALURU') {
+    params.set(
+      'viewbox',
+      `${BENGALURU_BOUNDS.minLng},${BENGALURU_BOUNDS.maxLat},${BENGALURU_BOUNDS.maxLng},${BENGALURU_BOUNDS.minLat}`,
+    );
+    params.set('bounded', '0');
+  }
+  url.search = params.toString();
   try {
     const results = await nominatim<NominatimResult[]>(url);
-    const mapped = results.map((item) => ({
+    const mapped = prioritizeBengaluru(results.map((item) => ({
       displayName: item.display_name,
       lat: Number(item.lat),
       lng: Number(item.lon),
-    })).filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+    })).filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)), context);
     if (mapped.length) {
       setCached(key, mapped);
       return mapped;
@@ -167,7 +213,7 @@ export async function searchAddresses(query: string): Promise<GeoResult[]> {
     console.warn('OpenStreetMap Nominatim search failed; trying the Photon geocoder.', error);
   }
 
-  const mapped = await photonSearch(query);
+  const mapped = await photonSearch(query, context);
   setCached(key, mapped);
   return mapped;
 }

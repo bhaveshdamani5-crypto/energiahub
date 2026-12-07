@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { CONSTANTS } from '../config/constants';
 import { env } from '../config/env';
@@ -10,6 +11,8 @@ import { validate } from '../middleware/validate';
 import { onSolarAssessmentSaved } from '../services/gamification';
 import { getPeakSunHours } from '../services/sunHours';
 import { getSatelliteRoofArea } from '../services/solarRoof';
+import { getOsmBuildingFootprint } from '../services/osmBuildingFootprint';
+import { generateGeminiText } from '../services/gemini';
 
 const router = Router();
 const locationQuery = z.object({
@@ -20,10 +23,28 @@ const estimateBody = z.object({
   lat: z.number().finite().min(-90).max(90),
   lng: z.number().finite().min(-180).max(180),
   roofAreaM2: z.number().finite().min(1).max(5000),
-  monthlyConsumptionKwh: z.number().finite().min(0).max(10000).optional(),
+  monthlyConsumptionKwh: z.number().finite().min(0).max(10000),
   tariffInrPerKwh: z.number().finite().min(1).max(30).optional(),
   costPerKwInr: z.number().finite().min(20000).max(120000).optional(),
+  stateCategory: z.enum(['GENERAL', 'SPECIAL']).default('GENERAL'),
 });
+const geminiEstimateBody = z.object({
+  consent: z.literal(true),
+  roofAreaM2: estimateBody.shape.roofAreaM2,
+  peakSunHours: z.number().finite().min(1).max(10),
+  monthlyConsumptionKwh: estimateBody.shape.monthlyConsumptionKwh,
+  tariffInrPerKwh: z.number().finite().min(1).max(30),
+  costPerKwInr: z.number().finite().min(20000).max(120000),
+  stateCategory: z.enum(['GENERAL', 'SPECIAL']).default('GENERAL'),
+  areaPerKwM2: z.number().finite().min(1).max(100),
+  usableRoofFraction: z.number().finite().min(0.1).max(1),
+  performanceRatio: z.number().finite().min(0.1).max(1),
+  daysPerMonth: z.number().int().min(28).max(31),
+  subsidyEnabled: z.boolean(),
+  subsidyFirst2KwInrPerKw: z.number().finite().min(0).max(1_000_000),
+  subsidy3rdKwInr: z.number().finite().min(0).max(1_000_000),
+  subsidyMaxInr: z.number().finite().min(0).max(10_000_000),
+}).strict();
 const polygonSchema = z.array(z.tuple([z.number().finite().min(-90).max(90), z.number().finite().min(-180).max(180)])).min(3).max(500).optional();
 const saveBody = estimateBody.extend({
   label: z.string().trim().max(100).optional(),
@@ -35,6 +56,16 @@ const listQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
 const idParams = z.object({ id: z.string().min(1).max(100) });
+const geminiEstimateRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) => res.status(429).json({
+    success: false,
+    error: { code: 'RATE_LIMITED', message: 'Too many Gemini solar estimates. Please wait a minute before trying again.' },
+  }),
+});
 
 function publicAssessment(assessment: {
   polygon: string | null;
@@ -57,6 +88,7 @@ async function calculate(input: z.infer<typeof estimateBody>) {
     monthlyConsumptionKwh: input.monthlyConsumptionKwh,
     tariffInrPerKwh: input.tariffInrPerKwh,
     costPerKwInr: input.costPerKwInr,
+    stateCategory: input.stateCategory,
   });
   return {
     inputs: input,
@@ -69,6 +101,7 @@ async function calculate(input: z.infer<typeof estimateBody>) {
       monthlyConsumptionKwh: input.monthlyConsumptionKwh,
       tariffInrPerKwh: input.tariffInrPerKwh,
       costPerKwInr: input.costPerKwInr,
+      stateCategory: input.stateCategory,
     }, sun.peakSunHours),
   };
 }
@@ -83,10 +116,55 @@ router.get('/roof-area', validate(locationQuery, 'query'), async (req, res) => {
   res.json({ success: true, data: await getSatelliteRoofArea(lat, lng) });
 });
 
+router.get('/building-footprint', validate(locationQuery, 'query'), async (req, res) => {
+  const { lat, lng } = req.query as unknown as z.infer<typeof locationQuery>;
+  res.json({ success: true, data: await getOsmBuildingFootprint(lat, lng) });
+});
+
 router.post('/estimate', validate(estimateBody), async (req, res, next) => {
   try {
     const input = req.body as z.infer<typeof estimateBody>;
     res.json({ success: true, data: await calculate(input) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/gemini-estimate', geminiEstimateRateLimit, validate(geminiEstimateBody), async (req, res, next) => {
+  try {
+    if (!env.GEMINI_API_KEY) {
+      throw new HttpError('NOT_CONFIGURED', 'Add GEMINI_API_KEY to server/.env to try the experimental estimate.');
+    }
+    const input = req.body as z.infer<typeof geminiEstimateBody>;
+    const maxCapacityKw = input.roofAreaM2 * input.usableRoofFraction / input.areaPerKwM2;
+    const maxMonthlyGenerationKwh = maxCapacityKw * input.peakSunHours * input.performanceRatio * input.daysPerMonth;
+    const prompt = [
+      'Independently calculate a rough residential rooftop solar estimate from the numeric assumptions below.',
+      'Use only these assumptions. Do not invent weather, shading, roof direction, electricity tariffs, prices, or subsidies.',
+      'Calculate maximum capacity as roof area times usable-roof fraction divided by area per kW. If monthly consumption is provided, recommend the lesser of maximum capacity and monthly consumption divided by peak sun-hours, performance ratio, and days per month. If consumption is omitted, use maximum capacity.',
+      'Calculate monthly generation as recommended capacity times peak sun-hours times performance ratio times days per month. Monthly savings equal monthly generation times tariff. Gross cost equals capacity times cost per kW. Apply the provided PM Surya Ghar CFA tiers and cap for the selected stateCategory only when subsidyEnabled is true. Net cost is gross cost minus CFA. Simple payback is net cost divided by annual savings, or null if annual savings are zero.',
+      'Return only valid JSON with numeric fields recommendedCapacityKw, monthlyGenerationKwh, monthlySavingsInr, netCostInr, and paybackYears (number or null). Round capacity to two decimals and other numeric values to two decimals. Do not include markdown.',
+      `Assumptions JSON: ${JSON.stringify(input)}`,
+    ].join('\n');
+    const text = await generateGeminiText(prompt, undefined, true);
+    if (!text) throw new HttpError('NOT_CONFIGURED', 'Add GEMINI_API_KEY to server/.env to try the experimental estimate.');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    } catch {
+      throw new HttpError('UPSTREAM_ERROR', 'Gemini returned an unreadable estimate. Use the standard calculator result.');
+    }
+    const checked = z.object({
+      recommendedCapacityKw: z.coerce.number().finite().min(0).max(maxCapacityKw + 0.1),
+      monthlyGenerationKwh: z.coerce.number().finite().min(0).max(maxMonthlyGenerationKwh * 1.1 + 1),
+      monthlySavingsInr: z.coerce.number().finite().min(0).max(maxMonthlyGenerationKwh * input.tariffInrPerKwh * 1.1 + 1),
+      netCostInr: z.coerce.number().finite().min(0).max(maxCapacityKw * input.costPerKwInr + 1),
+      paybackYears: z.coerce.number().finite().min(0).max(100).nullable(),
+    }).safeParse(parsed);
+    if (!checked.success) {
+      throw new HttpError('UPSTREAM_ERROR', 'Gemini returned an out-of-range estimate. Use the standard calculator result.');
+    }
+    res.json({ success: true, data: checked.data });
   } catch (error) {
     next(error);
   }

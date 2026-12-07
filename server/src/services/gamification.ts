@@ -15,6 +15,17 @@ function weekStart(date: Date): string {
   return shifted.toISOString().slice(0, 10);
 }
 
+export function currentIstWeekRange(date: Date) {
+  const startDate = weekStart(date);
+  const startLocal = new Date(`${startDate}T00:00:00.000Z`);
+  const start = new Date(startLocal.getTime() - 330 * 60_000);
+  return {
+    start,
+    end: new Date(start.getTime() + 7 * 86_400_000),
+    weekStart: startDate,
+  };
+}
+
 export async function awardPoints(
   db: Prisma.TransactionClient,
   userId: string,

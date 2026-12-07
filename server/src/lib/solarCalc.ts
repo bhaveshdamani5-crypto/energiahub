@@ -10,10 +10,13 @@ export interface SolarEstimateInput {
   monthlyConsumptionKwh?: number;
   tariffInrPerKwh?: number;
   costPerKwInr?: number;
+  stateCategory?: SolarStateCategory;
   performanceRatio?: number;
   usableFraction?: number;
   subsidyEnabled?: boolean;
 }
+
+export type SolarStateCategory = 'GENERAL' | 'SPECIAL';
 
 export interface SolarProjectionYear {
   year: number;
@@ -23,12 +26,25 @@ export interface SolarProjectionYear {
   netPositionInr: number;
 }
 
-export function calcSubsidy(kw: number, enabled = CONSTANTS.SUBSIDY_ENABLED): number {
+export function calcSubsidy(
+  kw: number,
+  enabled = CONSTANTS.SUBSIDY_ENABLED,
+  stateCategory: SolarStateCategory = 'GENERAL',
+): number {
   if (!enabled || !Number.isFinite(kw) || kw <= 0) return 0;
+  const first2KwInrPerKw = stateCategory === 'SPECIAL'
+    ? CONSTANTS.SUBSIDY_SPECIAL_FIRST_2KW_INR_PER_KW
+    : CONSTANTS.SUBSIDY_FIRST_2KW_INR_PER_KW;
+  const thirdKwInr = stateCategory === 'SPECIAL'
+    ? CONSTANTS.SUBSIDY_SPECIAL_3RD_KW_INR
+    : CONSTANTS.SUBSIDY_3RD_KW_INR;
+  const maxInr = stateCategory === 'SPECIAL'
+    ? CONSTANTS.SUBSIDY_SPECIAL_MAX_INR
+    : CONSTANTS.SUBSIDY_MAX_INR;
   const subsidy =
-    Math.min(kw, 2) * CONSTANTS.SUBSIDY_FIRST_2KW_INR_PER_KW +
-    Math.max(0, Math.min(kw, 3) - 2) * CONSTANTS.SUBSIDY_3RD_KW_INR;
-  return Math.min(subsidy, CONSTANTS.SUBSIDY_MAX_INR);
+    Math.min(kw, 2) * first2KwInrPerKw +
+    Math.max(0, Math.min(kw, 3) - 2) * thirdKwInr;
+  return Math.min(subsidy, maxInr);
 }
 
 export function estimateSolar(input: SolarEstimateInput) {
@@ -38,6 +54,7 @@ export function estimateSolar(input: SolarEstimateInput) {
     monthlyConsumptionKwh,
     tariffInrPerKwh = CONSTANTS.DEFAULT_TARIFF_INR_PER_KWH,
     costPerKwInr = CONSTANTS.COST_PER_KW_INR,
+    stateCategory = 'GENERAL',
     performanceRatio = CONSTANTS.PERFORMANCE_RATIO,
     usableFraction = CONSTANTS.USABLE_ROOF_FRACTION,
     subsidyEnabled = CONSTANTS.SUBSIDY_ENABLED,
@@ -68,9 +85,9 @@ export function estimateSolar(input: SolarEstimateInput) {
   const monthlyGenerationKwh = round2(dailyGenerationKwh * CONSTANTS.DAYS_PER_MONTH);
   const monthlySavingsInr = round2(monthlyGenerationKwh * tariffInrPerKwh);
   const annualSavingsInr = round2(monthlySavingsInr * 12);
-  const grossCostInr = recommendedCapacityKw * costPerKwInr;
-  const subsidyInr = calcSubsidy(recommendedCapacityKw, subsidyEnabled);
-  const netCostInr = grossCostInr - subsidyInr;
+  const grossCostInr = round2(recommendedCapacityKw * costPerKwInr);
+  const subsidyInr = calcSubsidy(recommendedCapacityKw, subsidyEnabled, stateCategory);
+  const netCostInr = round2(grossCostInr - subsidyInr);
   const co2AvoidedKgPerYear = round2(monthlyGenerationKwh * 12 * CONSTANTS.GRID_EMISSION_FACTOR_KG_PER_KWH);
   const projection: SolarProjectionYear[] = [];
   let cumulativeSavingsInr = 0;
@@ -108,6 +125,7 @@ export function estimateSolar(input: SolarEstimateInput) {
 }
 
 export function solarAssumptions(input: SolarEstimateInput, peakSunHours: number) {
+  const stateCategory = input.stateCategory ?? 'GENERAL';
   return {
     areaPerKwM2: CONSTANTS.AREA_PER_KW_M2,
     usableRoofFraction: input.usableFraction ?? CONSTANTS.USABLE_ROOF_FRACTION,
@@ -118,10 +136,17 @@ export function solarAssumptions(input: SolarEstimateInput, peakSunHours: number
     projectionYears: CONSTANTS.PROJECTION_YEARS,
     tariffInrPerKwh: input.tariffInrPerKwh ?? CONSTANTS.DEFAULT_TARIFF_INR_PER_KWH,
     costPerKwInr: input.costPerKwInr ?? CONSTANTS.COST_PER_KW_INR,
+    stateCategory,
     subsidyEnabled: input.subsidyEnabled ?? CONSTANTS.SUBSIDY_ENABLED,
-    subsidyFirst2KwInrPerKw: CONSTANTS.SUBSIDY_FIRST_2KW_INR_PER_KW,
-    subsidy3rdKwInr: CONSTANTS.SUBSIDY_3RD_KW_INR,
-    subsidyMaxInr: CONSTANTS.SUBSIDY_MAX_INR,
+    subsidyFirst2KwInrPerKw: stateCategory === 'SPECIAL'
+      ? CONSTANTS.SUBSIDY_SPECIAL_FIRST_2KW_INR_PER_KW
+      : CONSTANTS.SUBSIDY_FIRST_2KW_INR_PER_KW,
+    subsidy3rdKwInr: stateCategory === 'SPECIAL'
+      ? CONSTANTS.SUBSIDY_SPECIAL_3RD_KW_INR
+      : CONSTANTS.SUBSIDY_3RD_KW_INR,
+    subsidyMaxInr: stateCategory === 'SPECIAL'
+      ? CONSTANTS.SUBSIDY_SPECIAL_MAX_INR
+      : CONSTANTS.SUBSIDY_MAX_INR,
     gridEmissionFactorKgPerKwh: CONSTANTS.GRID_EMISSION_FACTOR_KG_PER_KWH,
     co2PerTreeKgPerYear: CONSTANTS.CO2_PER_TREE_KG_PER_YEAR,
   };

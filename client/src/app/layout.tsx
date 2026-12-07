@@ -6,6 +6,7 @@ import { AuthProvider } from '@/lib/auth';
 import { ToastProvider } from '@/components/ui/Toast';
 import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
+import { UrjaAssistant } from '@/components/assistant/UrjaAssistant';
 import 'react-image-crop/dist/ReactCrop.css';
 
 const inter = Inter({ subsets: ['latin'] });
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Navbar />
             <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8">{children}</main>
             <Footer />
+            <UrjaAssistant />
           </ToastProvider>
         </AuthProvider>
       </body>

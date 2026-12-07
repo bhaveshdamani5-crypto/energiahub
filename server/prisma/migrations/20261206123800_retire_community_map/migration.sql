@@ -1,0 +1,2 @@
+DELETE FROM "Badge" WHERE "code" = 'GRIDQUEST_MODULE_VPP';
+DROP TABLE "Installation";

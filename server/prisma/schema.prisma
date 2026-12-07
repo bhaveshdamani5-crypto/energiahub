@@ -8,20 +8,41 @@ datasource db {
 }
 
 model User {
-  id            String   @id @default(cuid())
-  email         String   @unique
-  name          String
-  passwordHash  String
-  role          String   @default("USER")
-  city          String   @default("Bengaluru")
-  ward          String?
-  householdSize Int      @default(3)
-  points        Int      @default(0)
-  createdAt     DateTime @default(now())
-  readings      MeterReading[]
-  pointEvents   PointEvent[]
-  badges        Badge[]
-  solarAssessments SolarAssessment[]
+  id                  String                @id @default(cuid())
+  email               String                @unique
+  name                String
+  passwordHash        String
+  role                String                @default("USER")
+  city                String                @default("Bengaluru")
+  ward                String?
+  householdSize       Int                   @default(3)
+  points              Int                   @default(0)
+  createdAt           DateTime              @default(now())
+  readings            MeterReading[]
+  pointEvents         PointEvent[]
+  arcadeGameStates    ArcadeGameState[]
+  badges              Badge[]
+  solarAssessments    SolarAssessment[]
+  outageReports       OutageReport[]
+  notifications       Notification[]
+  quizAttempts        QuizAttempt[]
+  installerReviews    InstallerReview[]
+  groupBuysCreated    GroupBuy[]            @relation("GroupBuyCreator")
+  groupBuyMemberships GroupBuyParticipant[]
+  bills               Bill[]
+}
+
+model Bill {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  billingMonth String
+  unitsKwh    Float
+  amountInr   Float
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, billingMonth])
+  @@index([userId, billingMonth])
 }
 
 model MeterReading {
@@ -49,6 +70,21 @@ model PointEvent {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+model ArcadeGameState {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  game      String
+  date      String
+  stateJson String
+  completed Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, game, date])
+  @@index([userId, date])
 }
 
 model Badge {
@@ -90,4 +126,135 @@ model SolarAssessment {
   createdAt             DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+model OutageReport {
+  id          String    @id @default(cuid())
+  reporterId  String?
+  reporter    User?     @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+  description String
+  category    String    @default("POWER_OUTAGE")
+  severity    String    @default("MODERATE")
+  status      String    @default("ACTIVE")
+  lat         Float
+  lng         Float
+  ward        String?
+  street      String?
+  startedAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([lat, lng])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  message   String
+  href      String
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model Quiz {
+  id          String        @id @default(cuid())
+  slug        String        @unique
+  title       String
+  description String
+  locale      String        @default("en")
+  category    String
+  questions   String
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  attempts    QuizAttempt[]
+
+  @@index([locale, active])
+}
+
+model QuizAttempt {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quizId       String
+  quiz         Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  correctCount Int
+  totalCount   Int
+  scorePct     Int
+  pointsEarned Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([quizId, createdAt])
+}
+
+model InstallerProfile {
+  id          String            @id @default(cuid())
+  name        String
+  description String
+  city        String            @default("Bengaluru")
+  wards       String
+  services    String
+  priceRange  String?
+  verified    Boolean           @default(false)
+  active      Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  reviews     InstallerReview[]
+  groupBuys   GroupBuy[]
+
+  @@index([city, active])
+}
+
+model InstallerReview {
+  id          String           @id @default(cuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  installerId String
+  installer   InstallerProfile @relation(fields: [installerId], references: [id], onDelete: Cascade)
+  rating      Int
+  comment     String?
+  createdAt   DateTime         @default(now())
+
+  @@unique([userId, installerId])
+  @@index([installerId, createdAt])
+}
+
+model GroupBuy {
+  id               String                @id @default(cuid())
+  creatorId        String
+  creator          User                  @relation("GroupBuyCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  installerId      String?
+  installer        InstallerProfile?     @relation(fields: [installerId], references: [id], onDelete: SetNull)
+  title            String
+  description      String
+  city             String                @default("Bengaluru")
+  ward             String?
+  targetHouseholds Int                   @default(10)
+  discountPct      Int                   @default(10)
+  status           String                @default("OPEN")
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  participants     GroupBuyParticipant[]
+
+  @@index([status, city])
+}
+
+model GroupBuyParticipant {
+  id         String   @id @default(cuid())
+  groupBuyId String
+  groupBuy   GroupBuy @relation(fields: [groupBuyId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt   DateTime @default(now())
+
+  @@unique([groupBuyId, userId])
+  @@index([userId, joinedAt])
 }
